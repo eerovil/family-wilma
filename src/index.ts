@@ -33,8 +33,10 @@ import { BackgroundRefresh } from "./background-refresh.js";
 import {
   HOME_ASSISTANT_SCHOOL_DAYS_PATH,
   KITCHEN_HOMEWORK_PATH,
+  KITCHEN_MESSAGES_PATH,
   homeAssistantSchoolDays,
   kitchenHomework,
+  kitchenMessages,
 } from "./home-assistant.js";
 
 initializeErrorReporting({
@@ -252,15 +254,12 @@ function home(email: string): string {
   const now = new Date();
   const load = messageLoad.snapshot();
   const homework = homeworkRefresh.snapshot();
-  const messages = groupMessages(load.messages);
-  saveTodos(messages);
   return layout("Family Wilma", `${renderNowPage({
     now,
     // The installed app shows a saved copy when offline; the time tells how old it is.
     problems: `<p class="muted">Sivu haettu ${escapeHtml(formatTimestamp(now.toISOString()))}</p>${nowProblems(load, homework, now)}`,
-    openTodos: store.openTodos(helsinkiDate(now)),
+    ...readMessages(load, now),
     doneTodos: store.doneTodos(),
-    messages: messages.map((message) => ({ message, analysis: analyzer.cached(message) })),
     exams: homework.exams,
     droppedSourceIds: new Set(store.droppedCalendarSources()),
     schoolDays: homework.schoolDays,
@@ -268,6 +267,16 @@ function home(email: string): string {
     pedanet: homework.pedanet,
   })}
 <p>${google} · <a class="toplink" href="/setup">Asetukset</a></p>`);
+}
+
+/** The one list of messages and open things to do that the front page, the kitchen and the phone notice share. */
+function readMessages(load: MessageLoadSnapshot, now: Date) {
+  const messages = groupMessages(load.messages);
+  saveTodos(messages);
+  return {
+    messages: messages.map((message) => ({ message, analysis: analyzer.cached(message) })),
+    openTodos: store.openTodos(helsinkiDate(now)),
+  };
 }
 
 /** Idempotent, so a restart between reading a message and saving its things to do loses nothing. */
@@ -569,6 +578,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if (req.method === "GET" && url.pathname === KITCHEN_HOMEWORK_PATH) {
       const reply = kitchenHomework(config.homeAssistantToken, req.headers.authorization, homeworkRefresh.snapshot(), new Date());
+      res.writeHead(reply.status, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify(reply.body));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === KITCHEN_MESSAGES_PATH) {
+      const reply = kitchenMessages(config.homeAssistantToken, req.headers.authorization, () => {
+        const load = messageLoad.snapshot();
+        return { updatedAt: load.updatedAt, ...readMessages(load, new Date()) };
+      });
       res.writeHead(reply.status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(reply.body));
       return;

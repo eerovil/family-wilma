@@ -73,6 +73,19 @@ first, with only the child, date, subject and text:
   "classPage": [{ "date": "2026-10-05", "heading": "ma 5.10.", "text": "Lue kirjaa" }] }
 ```
 
+The kitchen assistant and Home Assistant's daily phone notice read the message summaries and the
+open things to do with the same token from `GET /api/kitchen/messages` (issue #7): every saved
+message, newest first, and the same open list as the front page. `summary` is null when the AI has
+not written one. `todosRead` is false while the message's things to do are not known.
+`createdAt` tells when a thing to do was first saved, so a reader can pick the new ones. It is null
+for those saved before that time was kept, and they are never new:
+
+```json
+{ "fetchedAt": "2026-10-05T03:00:00.000Z",
+  "messages": [{ "date": "2026-10-04", "children": ["Einari"], "subject": "Retki", "summary": "Retki on perjantaina.", "todosRead": true }],
+  "todos": [{ "children": ["Einari"], "title": "Palauta lupa", "deadline": "2026-10-08", "createdAt": "2026-10-04T15:00:00.000Z" }] }
+```
+
 The addresses do not exist while `HOME_ASSISTANT_TOKEN` is empty. An absence counts when its mark
 falls in or before the first lesson's hour; Wilma only shows absences that have been reported to it.
 

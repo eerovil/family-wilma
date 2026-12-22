@@ -304,7 +304,7 @@ test("the timer reads a new message without a button, and the page tells when re
       ANTHROPIC_API_KEY: "test", ANTHROPIC_BASE_URL: `http://127.0.0.1:${aiPort}`,
       GOOGLE_CLIENT_ID: "test-client", GOOGLE_CLIENT_SECRET: "test-secret",
       GOOGLE_ALLOWED_EMAIL: "owner@example.com", GOOGLE_ALLOWED_LOGIN_EMAILS: "owner@example.com",
-      WILMA_ACCOUNTS_JSON: JSON.stringify([account]), BACKGROUND_REFRESH_HOURS: "3",
+      WILMA_ACCOUNTS_JSON: JSON.stringify([account]), BACKGROUND_REFRESH_HOURS: "3", HOME_ASSISTANT_TOKEN: "kitchen-secret",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -350,8 +350,16 @@ test("the timer reads a new message without a button, and the page tells when re
     assert.match(before, /Return the slip/);
     assert.match(before, /Viestit: tiedot ovat vanhoja/);
     assert.match(before, /data-analysis-failed/);
+    const kitchen = async () => await fetch(`http://127.0.0.1:${port}/api/kitchen/messages`, { headers: { authorization: "Bearer kitchen-secret" } });
+    const reply = await (await kitchen()).json() as { fetchedAt: string; messages: Array<{ summary: string }>; todos: Array<{ title: string; createdAt: string }> };
+    assert.equal(reply.fetchedAt, "2026-01-01T00:00:00.000Z");
+    assert.equal(reply.messages[0]?.summary, "Trip in May.");
+    assert.equal(reply.todos[0]?.title, "Return the slip");
+    assert.ok(Date.parse(reply.todos[0]!.createdAt) <= Date.now());
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/kitchen/messages`, { redirect: "manual" })).status, 401);
     const todoId = store.openTodos("2026-01-01")[0]!.id;
     assert.equal((await tick(todoId, true)).status, 204);
+    assert.deepEqual((await (await kitchen()).json() as { todos: unknown[] }).todos, []);
     assert.match(await home(), /Ei avoimia tehtäviä.*Tehdyt \(1\).*Return the slip/s);
     assert.equal((await tick(todoId, false)).status, 204);
     assert.doesNotMatch(await home(), /Tehdyt \(/);

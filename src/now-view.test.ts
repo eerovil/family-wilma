@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { withoutDiaryDoubles } from "./homework-view.js";
 import { groupMessages } from "./message-group.js";
@@ -36,7 +37,7 @@ function message(subject: string, sentAt: string, messageId: number) {
 function todo(overrides: Partial<SavedTodo>): SavedTodo {
   return {
     id: "m:0", messageKey: "m:", children: ["Aino"], title: "Palauta lupa", deadline: null, subject: "Retki",
-    sentAt: "2027-01-08T08:00:00.000Z", doneAt: null, ...overrides,
+    sentAt: "2027-01-08T08:00:00.000Z", doneAt: null, createdAt: null, ...overrides,
   };
 }
 
@@ -75,6 +76,25 @@ test("a homework row goes away only when the same child's diary row has its text
   assert.equal(left(homework({ subject: "Englanti" })), 2);
   assert.equal(left(homework({ homework: " " })), 2);
   assert.equal(left(homework({ homework: "s. 12 (a+b)" })), 2);
+});
+
+test("a todo keeps the time it was first saved, and those from before that time have none", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "family-wilma-created-"));
+  try {
+    const old = new DatabaseSync(join(dataDir, "family-wilma.sqlite"));
+    old.exec(`CREATE TABLE todos (todo_id TEXT PRIMARY KEY, message_key TEXT NOT NULL, children_json TEXT NOT NULL,
+      title TEXT NOT NULL, deadline TEXT, subject TEXT NOT NULL, sent_at TEXT NOT NULL, done_at TEXT);
+      INSERT INTO todos VALUES ('m:0', 'm:', '["Aino"]', 'Old', NULL, 'Retki', '2027-01-08T08:00:00.000Z', NULL)`);
+    old.close();
+    const source = { messageKey: "m:", children: ["Aino"], subject: "Retki", sentAt: "2027-01-08T08:00:00.000Z" };
+    const items = [{ title: "Old", deadline: null }, { title: "New", deadline: null }];
+    new AnalysisStore(dataDir).saveTodos(source, items, NOW);
+    const restarted = new AnalysisStore(dataDir);
+    restarted.saveTodos({ ...source, children: ["Aino", "Eetu"] }, items, new Date("2027-01-12T07:00:00Z"));
+    assert.deepEqual(restarted.openTodos("2027-01-11").map((item) => [item.title, item.createdAt]), [["Old", null], ["New", NOW.toISOString()]]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });
 
 test("the front page shows todos, summaries and what has not been read", () => {

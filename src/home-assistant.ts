@@ -1,10 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { GroupedMessage } from "./message-group.js";
 import type { PedanetHomework } from "./pedanet-homework.js";
 import { helsinkiDate, type SchoolDay } from "./school-days.js";
+import type { MessageAnalysis, SavedTodo } from "./store.js";
 import type { FetchedExam, FetchedHomework } from "./wilma.js";
 
 export const HOME_ASSISTANT_SCHOOL_DAYS_PATH = "/api/home-assistant/school-days";
 export const KITCHEN_HOMEWORK_PATH = "/api/kitchen/homework";
+export const KITCHEN_MESSAGES_PATH = "/api/kitchen/messages";
 /** How far back the kitchen sees homework: the same 14 days the lesson diary covers. */
 export const KITCHEN_HOMEWORK_DAYS = 14;
 
@@ -92,6 +95,45 @@ export function kitchenHomework(
       })),
       classPageFetchedAt: saved.pedanetUpdatedAt,
       classPage: byDate(saved.pedanet).map((item) => ({ date: item.date, heading: item.heading, text: item.content })),
+    },
+  };
+}
+
+/**
+ * Message summaries and open things to do, for the kitchen voice assistant and Home Assistant's
+ * daily phone notice (issue #7). It shares their token. No message text, sender, account or
+ * student number. The caller passes the front page's own open list, so both follow one rule.
+ */
+export function kitchenMessages(
+  token: string | null,
+  authorization: string | undefined,
+  read: () => {
+    updatedAt: string | null;
+    messages: Array<{ message: GroupedMessage; analysis: MessageAnalysis | null }>;
+    openTodos: SavedTodo[];
+  },
+): JsonResponse {
+  if (!token) return { status: 404, body: { error: "not_found" } };
+  if (!bearerMatches(authorization, token)) return { status: 401, body: { error: "unauthorized" } };
+  const saved = read();
+  return {
+    status: 200,
+    body: {
+      fetchedAt: saved.updatedAt,
+      messages: saved.messages.map(({ message, analysis }) => ({
+        date: helsinkiDate(message.displaySentAt),
+        children: message.children,
+        subject: message.subject,
+        summary: analysis?.summary ?? null,
+        // False while the message's things to do are unknown, so nobody hears "nothing to do".
+        todosRead: Boolean(analysis?.todos),
+      })),
+      todos: saved.openTodos.map((todo) => ({
+        children: todo.children,
+        title: todo.title,
+        deadline: todo.deadline,
+        createdAt: todo.createdAt,
+      })),
     },
   };
 }
