@@ -184,7 +184,7 @@ test("health stays public while application pages require Google sign-in", async
     assert.equal(signedInHome.status, 200);
     const signedInHomeHtml = await signedInHome.text();
     assert.match(signedInHomeHtml, /href="\/homework">Kotitehtävät/);
-    assert.match(signedInHomeHtml, /Viestit: ei vielä haettu\./);
+    assert.match(signedInHomeHtml, /Kotitehtävät: ei vielä haettu\./);
     assert.match(signedInHomeHtml, /href="\/messages">Viestit/);
     assert.doesNotMatch(signedInHomeHtml, /calendar\/sync/);
     assert.match(signedInHomeHtml, /rel="manifest" href="\/manifest\.webmanifest"/);
