@@ -256,7 +256,8 @@ function home(email: string): string {
   saveTodos(messages);
   return layout("Family Wilma", `${renderNowPage({
     now,
-    problems: nowProblems(load, homework, now),
+    // The installed app shows a saved copy when offline; the time tells how old it is.
+    problems: `<p class="muted">Sivu haettu ${escapeHtml(formatTimestamp(now.toISOString()))}</p>${nowProblems(load, homework, now)}`,
     openTodos: store.openTodos(helsinkiDate(now)),
     doneTodos: store.doneTodos(),
     messages: messages.map((message) => ({ message, analysis: analyzer.cached(message) })),
