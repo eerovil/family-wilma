@@ -82,8 +82,8 @@ for those saved before that time was kept, and they are never new:
 
 ```json
 { "fetchedAt": "2026-10-05T03:00:00.000Z",
-  "messages": [{ "date": "2026-10-04", "children": ["Einari"], "subject": "Retki", "summary": "Retki on perjantaina.", "todosRead": true }],
-  "todos": [{ "children": ["Einari"], "title": "Palauta lupa", "deadline": "2026-10-08", "createdAt": "2026-10-04T15:00:00.000Z" }] }
+  "messages": [{ "date": "2026-10-04", "children": ["Aino"], "subject": "Retki", "summary": "Retki on perjantaina.", "todosRead": true }],
+  "todos": [{ "children": ["Aino"], "title": "Palauta lupa", "deadline": "2026-10-08", "createdAt": "2026-10-04T15:00:00.000Z" }] }
 ```
 
 The addresses do not exist while `HOME_ASSISTANT_TOKEN` is empty. An absence counts when its mark

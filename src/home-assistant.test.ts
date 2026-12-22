@@ -82,9 +82,9 @@ test("the kitchen messages address shares the token rules and reads nothing with
 
 test("the kitchen gets summaries and open todos without message text, sender or student number", () => {
   const [read, unread] = groupMessages([
-    { accountId: "a", studentNumber: "123", child: "Einari", messageId: 2, subject: "Retki", sender: "Opettaja Oona",
+    { accountId: "a", studentNumber: "123", child: "Aino", messageId: 2, subject: "Retki", sender: "Opettaja",
       sentAt: new Date("2026-10-04T22:30:00Z"), content: "Koko viesti" },
-    { accountId: "a", studentNumber: "123", child: "Einari", messageId: 1, subject: "Kysely", sender: "Opettaja Oona",
+    { accountId: "a", studentNumber: "123", child: "Aino", messageId: 1, subject: "Kysely", sender: "Opettaja",
       sentAt: new Date("2026-10-03T08:00:00Z"), content: "Toinen viesti" },
   ]);
   const reply = kitchenMessages("secret", "Bearer secret", () => ({
@@ -93,15 +93,15 @@ test("the kitchen gets summaries and open todos without message text, sender or 
       { message: read!, analysis: { calendarItems: [], hasOtherContent: false, summary: "Retki on perjantaina.", todos: [] } },
       { message: unread!, analysis: null },
     ],
-    openTodos: [{ id: "wilma-message:a:123:2:0", messageKey: "wilma-message:a:123:2:", children: ["Einari"], title: "Palauta lupa",
+    openTodos: [{ id: "wilma-message:a:123:2:0", messageKey: "wilma-message:a:123:2:", children: ["Aino"], title: "Palauta lupa",
       deadline: "2026-10-08", subject: "Retki", sentAt: "2026-10-04T22:30:00.000Z", doneAt: null, createdAt: "2026-10-05T03:01:00.000Z" }],
   }));
   assert.deepEqual(reply, { status: 200, body: {
     fetchedAt: "2026-10-05T03:00:00.000Z",
     messages: [
-      { date: "2026-10-05", children: ["Einari"], subject: "Retki", summary: "Retki on perjantaina.", todosRead: true },
-      { date: "2026-10-03", children: ["Einari"], subject: "Kysely", summary: null, todosRead: false },
+      { date: "2026-10-05", children: ["Aino"], subject: "Retki", summary: "Retki on perjantaina.", todosRead: true },
+      { date: "2026-10-03", children: ["Aino"], subject: "Kysely", summary: null, todosRead: false },
     ],
-    todos: [{ children: ["Einari"], title: "Palauta lupa", deadline: "2026-10-08", createdAt: "2026-10-05T03:01:00.000Z" }],
+    todos: [{ children: ["Aino"], title: "Palauta lupa", deadline: "2026-10-08", createdAt: "2026-10-05T03:01:00.000Z" }],
   } });
 });
