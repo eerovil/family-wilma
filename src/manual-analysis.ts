@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ANALYSIS_INSTRUCTIONS, analysisIdentities, analysisIdentity } from "./analysis.js";
+import { ANALYSIS_INSTRUCTIONS, analysisIdentities, analysisIdentity, parseTodos } from "./analysis.js";
 import type { AnalysisBatchAdapter } from "./batch-analysis.js";
 import { AnalysisStore, type AnalysisBatchStatus, type MessageAnalysis } from "./store.js";
 import type { FetchedMessage } from "./wilma.js";
@@ -43,7 +43,10 @@ function validDate(value: unknown): value is string {
 function parseManualAnalysis(value: unknown): MessageAnalysis {
   if (!value || typeof value !== "object") throw new Error("Manual analysis is invalid");
   const object = value as Record<string, unknown>;
-  if (!hasExactKeys(object, ["calendarItems", "hasOtherContent"]) ||
+  // A request exported before summaries and todos existed is still answered in the old shape.
+  const oldShape = hasExactKeys(object, ["calendarItems", "hasOtherContent"]);
+  if (!(oldShape || (hasExactKeys(object, ["calendarItems", "hasOtherContent", "summary", "todos"])
+        && typeof object.summary === "string" && object.summary.trim())) ||
       !Array.isArray(object.calendarItems) || typeof object.hasOtherContent !== "boolean") {
     throw new Error("Manual analysis is invalid");
   }
@@ -65,7 +68,11 @@ function parseManualAnalysis(value: unknown): MessageAnalysis {
       description: item.description,
     };
   });
-  return { calendarItems, hasOtherContent: object.hasOtherContent };
+  return {
+    calendarItems,
+    hasOtherContent: object.hasOtherContent,
+    ...(oldShape ? {} : { summary: (object.summary as string).trim(), todos: parseTodos(object.todos) }),
+  };
 }
 
 export class ManualAnalysisAdapter implements AnalysisBatchAdapter {

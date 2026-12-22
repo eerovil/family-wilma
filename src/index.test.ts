@@ -124,6 +124,7 @@ test("health stays public while application pages require Google sign-in", async
       ["POST", "/messages/analyze"],
       ["POST", "/mfa"],
       ["POST", "/logout"],
+      ["POST", "/todos/done"],
     ] as const) {
       const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, redirect: "manual" });
       assert.equal(response.status, 303, `${method} ${path}`);
@@ -183,6 +184,8 @@ test("health stays public while application pages require Google sign-in", async
     assert.equal(signedInHome.status, 200);
     const signedInHomeHtml = await signedInHome.text();
     assert.match(signedInHomeHtml, /href="\/homework">Kotitehtävät/);
+    assert.match(signedInHomeHtml, /Kotitehtävät: ei vielä haettu\./);
+    assert.match(signedInHomeHtml, /Sivu haettu \d/);
     assert.match(signedInHomeHtml, /href="\/messages">Viestit/);
     assert.doesNotMatch(signedInHomeHtml, /calendar\/sync/);
     assert.match(signedInHomeHtml, /rel="manifest" href="\/manifest\.webmanifest"/);
@@ -289,7 +292,7 @@ test("the timer reads a new message without a button, and the page tells when re
       const results = req.url?.includes("results");
       res.writeHead(200, { "content-type": results ? "application/x-jsonl" : "application/json" });
       res.end(results
-        ? `${JSON.stringify({ custom_id: "message_0", result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: '{"calendarItems":[{"title":"Trip","date":"2027-05-20","time":null,"endDate":null,"description":null}],"hasOtherContent":false}' }] } } })}\n`
+        ? `${JSON.stringify({ custom_id: "message_0", result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: '{"calendarItems":[{"title":"Trip","date":"2027-05-20","time":null,"endDate":null,"description":null}],"hasOtherContent":false,"summary":"Trip in May.","todos":[{"title":"Return the slip","deadline":null}]}' }] } } })}\n`
         : JSON.stringify(batch));
     });
   });
@@ -336,6 +339,23 @@ test("the timer reads a new message without a button, and the page tells when re
     const page = await (await fetch(`http://127.0.0.1:${port}/messages`, { headers: { cookie: "family_wilma_session=timed-token" } })).text();
     assert.match(page, /data-analysis-failed>Osaa viesteistä ei saatu luettua/);
     assert.match(page, /data-last-calendar-sync="success"/);
+
+    const home = async () => await (await fetch(`http://127.0.0.1:${port}/`, { headers: { cookie: "family_wilma_session=timed-token" } })).text();
+    const tick = async (id: string, done: boolean) => await fetch(`http://127.0.0.1:${port}/todos/done`, {
+      method: "POST", redirect: "manual", body: new URLSearchParams({ id, ...(done ? { done: "1" } : {}) }),
+      headers: { cookie: "family_wilma_session=timed-token", "x-family-wilma-async": "1" },
+    });
+    const before = await home();
+    assert.match(before, /Trip in May\./);
+    assert.match(before, /Return the slip/);
+    assert.match(before, /Viestit: tiedot ovat vanhoja/);
+    assert.match(before, /data-analysis-failed/);
+    const todoId = store.openTodos("2026-01-01")[0]!.id;
+    assert.equal((await tick(todoId, true)).status, 204);
+    assert.match(await home(), /Ei avoimia tehtäviä.*Tehdyt \(1\).*Return the slip/s);
+    assert.equal((await tick(todoId, false)).status, 204);
+    assert.doesNotMatch(await home(), /Tehdyt \(/);
+    assert.equal((await tick("", true)).status, 400);
   } finally {
     child.kill("SIGTERM");
     await new Promise((resolve) => child.once("exit", resolve));

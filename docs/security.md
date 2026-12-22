@@ -32,8 +32,9 @@ not negotiable even though the deployment is a private box.
 
 ## Persist as little as possible
 
-Three Wilma-derived datasets are written to disk: the [analysis cache](llm-cache.md), one
-replaceable 30-day message snapshot, and one replaceable homework snapshot. The snapshots avoid
+Four Wilma-derived datasets are written to disk: the [analysis cache](llm-cache.md), one
+replaceable 30-day message snapshot, one replaceable homework snapshot, and the list of things to
+do (child, short text, deadline, message title, done time), which stays until deleted by hand. The snapshots avoid
 making the family wait for Wilma again after routine application restarts.
 
 Two consequences worth being deliberate about:

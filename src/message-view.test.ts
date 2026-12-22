@@ -22,7 +22,7 @@ test("message cards are collapsed by default and wrap unbroken content", () => {
   assert.match(html, /<details>/);
   assert.doesNotMatch(html, /<details\s+open/);
   assert.match(html, /<summary>[\s\S]*A very long message[\s\S]*<\/summary>/);
-  assert.match(html, /<div class="message-body">[\s\S]*unbroken[\s\S]*<\/div>/);
+  assert.match(html, /<div class="message-body" id="viesti-[0-9a-f]{16}">[\s\S]*unbroken[\s\S]*<\/div>/);
   assert.match(MESSAGE_CARD_CSS, /overflow-wrap:anywhere/);
   assert.doesNotMatch(html, /checkbox|Valitse analysoitavaksi/);
 });

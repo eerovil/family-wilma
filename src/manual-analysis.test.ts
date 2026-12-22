@@ -53,9 +53,12 @@ test("manual analysis queues selected content privately and imports a complete r
         analysis: {
           calendarItems: [{ title: "Retki", date: "2026-09-20", time: null, endDate: null, description: null }],
           hasOtherContent: true,
+          summary: "Retki sunnuntaina.",
+          todos: [{ title: "Palauta lupa", deadline: null }],
         },
       }],
     }), { imported: 1 });
+    assert.deepEqual(store.get(analysisIdentity(message()))?.todos, [{ title: "Palauta lupa", deadline: null }]);
 
     assert.equal(store.get(analysisIdentity(message()))?.calendarItems[0]?.title, "Retki");
     assert.equal(adapter.statuses()[0]?.status, "ended");
@@ -91,6 +94,11 @@ test("manual analysis rejects incomplete results without changing pending state"
     }), /invalid/);
     assert.equal(store.hasPending(analysisIdentity(message())), true);
     assert.equal(adapter.pending().length, 1);
+
+    // A request made before summaries existed is still answered in the old shape.
+    const old = { calendarItems: [], hasOtherContent: true };
+    adapter.import(submitted.batchId, { version: 1, batchId: submitted.batchId, results: [{ customId: "message_0", analysis: old }] });
+    assert.deepEqual(store.get(analysisIdentity(message())), old);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

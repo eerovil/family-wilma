@@ -20,6 +20,28 @@ export function renderExamSection(options: {
     + `<p class="muted homework-meta">Rasti ratkaisee, kirjoittaako kalenterisynkkaus kokeen.</p>${rows}</article>`;
 }
 
+function plainText(value: string): string {
+  return value.replace(/\s+/g, " ").trim().toLocaleLowerCase("fi-FI");
+}
+
+/** Whole words only, so that "s. 1" is not found inside "s. 12". */
+function containsText(text: string, part: string): boolean {
+  const escaped = plainText(part).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+  return Boolean(escaped) && new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "u").test(plainText(text));
+}
+
+/**
+ * Some teachers write the same homework both in Wilma's homework field and in the
+ * lesson diary. The diary row has all of the text, so the homework row is left out.
+ */
+export function withoutDiaryDoubles(homework: FetchedHomework[]): FetchedHomework[] {
+  const diary = homework.filter((item) => item.source === "diary");
+  return homework.filter((item) => item.source === "diary" || !diary.some((entry) => entry.child === item.child
+    && entry.date === item.date
+    && plainText(entry.subject) === plainText(item.subject)
+    && containsText(entry.homework, item.homework)));
+}
+
 export function renderHomeworkContent(options: {
   homework: FetchedHomework[];
   wilmaError?: boolean;
@@ -39,7 +61,7 @@ export function renderHomeworkContent(options: {
       sourceOrder: 0,
       html: `<article class="card homework-card source-card"><div><span class="pill">Einari · Peda.net</span></div><h3>Läksyt</h3><p class="muted homework-meta">${escapeHtml(formatDate(item.date))}</p><div class="homework-body">${escapeHtml(item.content)}</div>${index === 0 ? `<p class="muted homework-meta">Luokan sivulla voi olla vaihtoehtoisia tehtäviä eri ryhmille. <a class="toplink" href="${escapeHtml(item.sourceUrl)}" rel="noopener noreferrer">Avaa lähde</a></p>` : ""}</article>`,
     })),
-    ...options.homework.map((item) => ({
+    ...withoutDiaryDoubles(options.homework).map((item) => ({
       date: item.date,
       sourceOrder: item.source === "diary" ? 2 : 1,
       html: `<article class="card homework-card"><div><span class="pill">${escapeHtml(item.child)}</span>${item.source === "diary" ? '<span class="pill diary-pill">Tuntipäiväkirja</span>' : ""}</div><h3>${escapeHtml(item.subject || item.subjectCode || "Kotitehtävä")}</h3><p class="muted homework-meta">${escapeHtml(formatDate(item.date))}${item.teacher ? ` · ${escapeHtml(item.teacher)}` : ""}</p><div class="homework-body">${escapeHtml(item.homework)}</div></article>`,

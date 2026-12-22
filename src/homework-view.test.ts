@@ -122,3 +122,13 @@ test("each exam is a checkbox that is checked unless the source was dropped", ()
 test("no exams means no Kokeet section at all", () => {
   assert.equal(renderExamSection({ exams: [], droppedSourceIds: new Set() }), "");
 });
+
+test("the homework page shows a homework once when the diary row already has it", () => {
+  const html = renderHomeworkContent({
+    pedanet: [],
+    pedanetSourceUrl: null,
+    homework: [homework({}), homework({ source: "diary", homework: "Fractions. Page 12" })],
+  });
+  assert.equal(html.match(/Page 12/g)?.length, 1);
+  assert.match(html, /Fractions/);
+});

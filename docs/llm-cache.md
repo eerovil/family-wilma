@@ -42,7 +42,9 @@ Roughly:
 ```json
 {
   "calendarItems": [],
-  "hasOtherContent": true
+  "hasOtherContent": true,
+  "summary": "Retki on perjantaina, lupa palautettava torstaina.",
+  "todos": [{ "title": "Palauta retkilupa", "deadline": "2027-01-14" }]
 }
 ```
 
@@ -53,6 +55,11 @@ Roughly:
   highlight in **Näytä kaikki viestit**: a message that is *only* an event announcement has
   already been fully absorbed by the calendar sync and does not need reading; a message that
   also asks for a permission slip does.
+- **`summary`** and **`todos`** — one line and the things to do for the front page. Messages read
+  before these existed have neither, and are not read again for them.
+
+Things to do are also copied to their own `todos` table with their done tick, because a deadline
+can be later than the 30 days a message is kept. That table is not a cache: deleting it loses ticks.
 
 The analyzer should ask for this shape with structured outputs (`output_config.format` with a
 JSON schema, or the SDK's `messages.parse()`), not by describing the JSON in the prompt. The
