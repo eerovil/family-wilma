@@ -85,6 +85,11 @@ onward: the child's name, the date, the subject and the text. No teachers, stude
 messages. The kitchen host reads the token from Home Assistant's secrets, so anyone holding it can
 read that homework too.
 
+It also opens `GET /api/kitchen/messages`, for the same assistant and for Home Assistant's daily
+phone notice. It returns the saved messages' dates, children's names, titles and AI summaries, and
+the open things to do. No message text, senders, accounts or student numbers. Nothing can be
+changed through it.
+
 Sessions are random opaque values stored only as SHA-256 hashes in SQLite. They expire one year
 after their most recent use and can be revoked by signing out. In production, cookies are
 host-only, Secure, HTTP-only and SameSite restricted. Google OAuth attempts are bound to the

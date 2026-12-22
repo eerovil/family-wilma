@@ -34,6 +34,8 @@ export interface SavedTodo extends TodoItem {
   subject: string;
   sentAt: string;
   doneAt: string | null;
+  /** When it was first saved. Null for those saved before this was kept: they are never new. */
+  createdAt: string | null;
 }
 
 export interface AnalysisIdentity {
@@ -135,7 +137,8 @@ export class AnalysisStore {
         deadline TEXT,
         subject TEXT NOT NULL,
         sent_at TEXT NOT NULL,
-        done_at TEXT
+        done_at TEXT,
+        created_at TEXT
       );
       CREATE TABLE IF NOT EXISTS last_calendar_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -150,6 +153,10 @@ export class AnalysisStore {
     const itemColumns = this.db.prepare("PRAGMA table_info(analysis_batch_items)").all() as unknown as Array<{ name: string }>;
     if (!itemColumns.some((column) => column.name === "unusable")) {
       this.db.exec("ALTER TABLE analysis_batch_items ADD COLUMN unusable INTEGER NOT NULL DEFAULT 0");
+    }
+    const todoColumns = this.db.prepare("PRAGMA table_info(todos)").all() as unknown as Array<{ name: string }>;
+    if (!todoColumns.some((column) => column.name === "created_at")) {
+      this.db.exec("ALTER TABLE todos ADD COLUMN created_at TEXT");
     }
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS analysis_batches_provider_id ON analysis_batches(provider_batch_id)");
   }
@@ -176,16 +183,16 @@ export class AnalysisStore {
     }
   }
 
-  /** Safe to repeat: a saved row keeps its tick. */
-  saveTodos(message: Pick<SavedTodo, "messageKey" | "children" | "subject" | "sentAt">, todos: TodoItem[]): void {
+  /** Safe to repeat: a saved row keeps its tick and the time it was first saved. */
+  saveTodos(message: Pick<SavedTodo, "messageKey" | "children" | "subject" | "sentAt">, todos: TodoItem[], now = new Date()): void {
     const insert = this.db.prepare(`
-      INSERT INTO todos (todo_id, message_key, children_json, title, deadline, subject, sent_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO todos (todo_id, message_key, children_json, title, deadline, subject, sent_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(todo_id) DO UPDATE SET children_json = excluded.children_json
       WHERE children_json <> excluded.children_json
     `);
     todos.forEach((todo, index) => insert.run(`${message.messageKey}${index}`, message.messageKey,
-      JSON.stringify(message.children), todo.title, todo.deadline, message.subject, message.sentAt));
+      JSON.stringify(message.children), todo.title, todo.deadline, message.subject, message.sentAt, now.toISOString()));
   }
 
   /** Not done and not past the deadline on the given Helsinki date; nearest deadline first, undated last. */
@@ -205,7 +212,7 @@ export class AnalysisStore {
   private selectTodos(where: string, ...values: string[]): SavedTodo[] {
     const rows = this.db.prepare(`
       SELECT todo_id AS id, message_key AS messageKey, children_json AS children, title, deadline, subject,
-             sent_at AS sentAt, done_at AS doneAt
+             sent_at AS sentAt, done_at AS doneAt, created_at AS createdAt
       FROM todos WHERE ${where}
     `).all(...values) as unknown as Array<Omit<SavedTodo, "children"> & { children: string }>;
     return rows.map((row) => ({ ...row, children: JSON.parse(row.children) as string[] }));
