@@ -79,7 +79,7 @@ function todoSection(data: NowPageData, today: string): string {
   const withoutTodos = data.messages.filter(({ analysis }) => analysis && !analysis.todos).length;
   const notes = [
     unread ? `${unread === 1 ? "1 viesti on" : `${unread} viestiä on`} vielä lukematta, joten tehtäviä voi puuttua.` : "",
-    withoutTodos ? `${withoutTodos === 1 ? "1 viesti" : `${withoutTodos} viestiä`} on luettu ennen tehtävälistaa. Niiden tehtävät eivät ole tässä.` : "",
+    withoutTodos ? `${withoutTodos === 1 ? "1 viesti" : `${withoutTodos} viestiä`} on luettu ennen tehtävälistaa. ${withoutTodos === 1 ? "Sen" : "Niiden"} tehtävät eivät ole tässä.` : "",
   ].filter(Boolean).map((note) => `<p class="muted">${note}</p>`).join("");
   const open = data.openTodos.length ? `<ul>${data.openTodos.map(row).join("")}</ul>` : "<p>Ei avoimia tehtäviä.</p>";
   const done = data.doneTodos.length
