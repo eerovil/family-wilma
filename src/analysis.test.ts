@@ -10,11 +10,13 @@ import { AnalysisStore } from "./store.js";
 test("message analysis requests and consumes schema-constrained JSON", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "family-wilma-analysis-"));
   let requestedFormat: unknown;
+  let stopReason = "end_turn";
   const anthropic = {
     messages: {
       parse: async (params: { output_config?: { format?: unknown } }) => {
         requestedFormat = params.output_config?.format;
         return {
+          stop_reason: stopReason,
           parsed_output: {
             calendarItems: [{
               title: "Parent evening",
@@ -32,7 +34,7 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
 
   try {
     const analyzer = new MessageAnalyzer("test", new AnalysisStore(dataDir), anthropic);
-    const result = await analyzer.analyze({
+    const input = {
       accountId: "school",
       studentNumber: "101",
       child: "Child",
@@ -41,7 +43,8 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
       sender: "Teacher",
       sentAt: new Date("2026-09-15T08:00:00Z"),
       content: "Content",
-    });
+    };
+    const result = await analyzer.analyze(input);
 
     assert.deepEqual(result.analysis, {
       calendarItems: [{
@@ -54,6 +57,10 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
       hasOtherContent: true,
     });
     assert.equal((requestedFormat as { type?: string })?.type, "json_schema");
+
+    stopReason = "schema_enforcement_failed";
+    await assert.rejects(analyzer.analyze({ ...input, messageId: 2 }), /not finished/);
+    assert.equal(analyzer.cached({ ...input, messageId: 2 }), null);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

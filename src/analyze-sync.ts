@@ -1,4 +1,4 @@
-import type { AnalysisBatchStatus, LastCalendarSync, SyncErrorCategory } from "./store.js";
+import type { LastCalendarSync, SyncErrorCategory } from "./store.js";
 import type { CalendarSyncResult } from "./google.js";
 import type { FetchedMessage } from "./wilma.js";
 
@@ -21,8 +21,10 @@ export const SYNC_ERROR_MESSAGES: Record<SyncErrorCategory, string> = {
 interface AnalyzeSyncDependencies {
   submit(messages: FetchedMessage[]): Promise<unknown>;
   refresh(): Promise<void>;
+  /** The message is in a batch whose answer is still coming. */
   pending(message: FetchedMessage): boolean;
-  statuses(): AnalysisBatchStatus[];
+  /** The message has no saved answer and may be sent again. */
+  unread(message: FetchedMessage): boolean;
   sync(): Promise<CalendarSyncResult>;
   /** Resolves when no other job is reading Wilma; the batch itself never touches Wilma. */
   waitForWilmaTurn?(): Promise<void>;
@@ -38,8 +40,23 @@ interface AnalyzeSyncDependencies {
   now?(): Date;
 }
 
+/**
+ * The timer's way to start the job. It does not wait for the job to finish: a
+ * batch can take up to 24 hours, and later refreshes must not wait for it.
+ */
+export function startTimedAnalyzeSync(
+  job: Pick<AnalyzeSyncJob, "start" | "wait" | "snapshot">,
+  messages: FetchedMessage[],
+  options: { mayRead(message: FetchedMessage): boolean; onMfa(): void },
+): void {
+  if (!messages.length || !job.start(messages.filter(options.mayRead))) return;
+  void job.wait().then(() => { if (job.snapshot().state === "mfa") options.onMfa(); });
+}
+
 export class AnalyzeSyncJob {
   private current: Promise<void> | null = null;
+  /** Kept while a login code is awaited, so the resumed sync still tells that reading failed. */
+  private heldAnalysisFailure = false;
   private status: AnalyzeSyncSnapshot = {
     state: "idle",
     result: null,
@@ -78,41 +95,53 @@ export class AnalyzeSyncJob {
     return true;
   }
 
-  private async run(messages: FetchedMessage[]): Promise<void> {
-    let phase: "analysis" | "sync" = "analysis";
+  /** Reads what it can. A failure never stops the calendar sync; those messages are sent again next time. */
+  private async analyze(messages: FetchedMessage[]): Promise<boolean> {
+    const started = Date.now();
+    let failure: unknown = null;
     try {
-      if (messages.length) {
-        const started = Date.now();
-        await this.dependencies.submit(messages);
-        while (messages.some((message) => this.dependencies.pending(message))) {
-          if (this.dependencies.statuses().some((status) => status.status === "submitting")) {
-            throw new Error("Analysis submission state is uncertain");
-          }
-          await this.dependencies.refresh();
-          if (messages.some((message) => this.dependencies.pending(message))) {
-            await (this.dependencies.pause?.() ?? new Promise((resolve) => setTimeout(resolve, 5_000)));
-          }
+      await this.dependencies.submit(messages);
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      while (messages.some((message) => this.dependencies.pending(message))) {
+        await this.dependencies.refresh();
+        if (messages.some((message) => this.dependencies.pending(message))) {
+          await (this.dependencies.pause?.() ?? new Promise((resolve) => setTimeout(resolve, 5_000)));
         }
-        this.dependencies.log?.(`analysis batch ${formatDuration(Date.now() - started)} (${messages.length} messages)`);
       }
-      phase = "sync";
+    } catch (error) {
+      failure ??= error;
+    }
+    const unread = messages.filter((message) => this.dependencies.unread(message)).length;
+    if (!failure && unread) failure = new Error(`${unread} messages got no usable analysis`);
+    if (failure) this.dependencies.reportError?.(failure);
+    this.dependencies.log?.(`analysis batch ${formatDuration(Date.now() - started)} (${messages.length} messages${unread ? `, ${unread} unread` : ""})`);
+    return !failure;
+  }
+
+  private async run(messages: FetchedMessage[]): Promise<void> {
+    const held = this.heldAnalysisFailure;
+    this.heldAnalysisFailure = false;
+    const analysisFailed = messages.length > 0 ? !await this.analyze(messages) : held;
+    try {
       await this.dependencies.waitForWilmaTurn?.();
       this.status = { ...this.status, state: "syncing" };
       const result = await this.dependencies.sync();
       const finishedAt = this.now();
       this.status = { state: "success", result, error: null, mfaAccountId: null, finishedAt };
       this.dependencies.log?.(`calendar sync done: created ${result.created}, updated ${result.updated}, deleted ${result.deleted}, unchanged ${result.unchanged}, skipped ${result.skipped}`);
-      this.dependencies.saveResult?.({ finishedAt, state: "success", result: { ...result }, errorCategory: null });
+      this.dependencies.saveResult?.({ finishedAt, state: "success", result: { ...result }, errorCategory: null, analysisFailed });
     } catch (error) {
       const mfaAccountId = this.dependencies.mfaAccountId?.(error) ?? null;
       if (mfaAccountId) {
+        this.heldAnalysisFailure = analysisFailed;
         this.status = { state: "mfa", result: null, error: null, mfaAccountId, finishedAt: null };
         return;
       }
       this.dependencies.reportError?.(error);
-      const category = phase === "analysis"
-        ? "analysis_failed"
-        : this.dependencies.errorCategory?.(error) ?? "wilma_failed";
+      const category = this.dependencies.errorCategory?.(error) ?? "wilma_failed";
       const finishedAt = this.now();
       this.status = {
         state: "error",
@@ -122,7 +151,7 @@ export class AnalyzeSyncJob {
         finishedAt,
       };
       this.dependencies.log?.(`calendar sync failed: ${category}`);
-      this.dependencies.saveResult?.({ finishedAt, state: "error", result: null, errorCategory: category });
+      this.dependencies.saveResult?.({ finishedAt, state: "error", result: null, errorCategory: category, analysisFailed });
     }
   }
 

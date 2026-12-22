@@ -2,8 +2,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { AnalysisStore, type CalendarItem, type MessageAnalysis } from "./store.js";
 
+/** Part of every saved answer's key. Changing it pays for all messages again and mixes up unticked calendar items. */
 export const ANALYZER_VERSION = "family-wilma-v1-2026-09-14";
-export const SONNET_MODEL = "claude-sonnet-4-5-20250929";
+export const SONNET_MODEL = "claude-sonnet-5-6";
 
 const ANALYSIS_SCHEMA = {
   type: "object",
@@ -133,7 +134,8 @@ export function analysisIdentities(message: AnalyzableMessage) {
 function prompt(message: AnalyzableMessage) {
   return {
     model: SONNET_MODEL,
-    max_tokens: 1200,
+    // The model always thinks first, and the thinking counts towards this limit.
+    max_tokens: 16_000,
     system: ANALYSIS_INSTRUCTIONS.join("\n"),
     messages: [{
       role: "user" as const,
@@ -149,10 +151,16 @@ function prompt(message: AnalyzableMessage) {
   };
 }
 
+/** A refused, cut-off or off-schema answer still arrives as a success, so only a finished one is used. */
+export function assertFinished(stopReason: string | null): void {
+  if (stopReason !== "end_turn") throw new Error(`Analysis answer was not finished: ${stopReason}`);
+}
+
 export function batchAnalysisRequest(message: AnalyzableMessage): Anthropic.MessageCreateParamsNonStreaming {
   return {
     ...prompt(message),
     output_config: {
+      effort: "medium",
       format: { type: "json_schema", schema: ANALYSIS_SCHEMA },
     },
   };
@@ -185,8 +193,9 @@ export class MessageAnalyzer {
     if (!this.anthropic) throw new Error("Anthropic analysis is disabled");
     const response = await this.anthropic.messages.parse({
       ...prompt(message),
-      output_config: { format: ANALYSIS_OUTPUT_FORMAT },
+      output_config: { effort: "medium", format: ANALYSIS_OUTPUT_FORMAT },
     });
+    assertFinished(response.stop_reason);
     const analysis = parseAnalysis(response.parsed_output);
     this.store.put(cacheIdentity, analysis);
     return { analysis, cached: false };

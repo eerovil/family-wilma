@@ -37,8 +37,9 @@ does not move; a **Uudet tiedot valmiina** bar appears instead and reloads when 
 
 Messages and homework are also refreshed automatically every `BACKGROUND_REFRESH_HOURS` (3 by
 default; `0` turns this off), and once at startup when the saved data is older than that. The
-jobs run one after another, so Wilma never sees two logins at once. The automatic refresh never
-starts AI analysis or calendar sync; those stay behind their buttons. If Wilma asks for a login
+jobs run one after another, so Wilma never sees two logins at once. Each automatic refresh then
+starts the same analyse-and-sync job as the button: new messages are read with AI, which costs
+money, and the calendar is synced. `0` turns that off too. If Wilma asks for a login
 code, that refresh is skipped, the old data stays, and the code prompt appears the next time the
 page is opened.
 
@@ -142,18 +143,21 @@ If Wilma asks for MFA, the request pauses with an MFA form. The submitted one-ti
 
 Set `ANTHROPIC_API_KEY`. The Sonnet model is intentionally a code constant in `src/analysis.ts`, not an environment override.
 
-Analysis is always explicit. Press **Analysoi kaikki ja synkkaa kalenteri** on the message view.
+Analysis starts after every automatic refresh, or at once with **Analysoi kaikki ja synkkaa kalenteri** on the message view.
 Family Wilma submits every currently displayed, uncached logical 30-day message through Anthropic's Message Batches API, whose
 requests are priced at 50% of the normal API rates. A batch runs asynchronously and can take up
 to 24 hours; its persisted status is refreshed when the message page is opened. Calendar sync
-starts only after those message analyses have reached a terminal state. Opening or refreshing the
-page never submits analysis requests. The batch never reads Wilma, so homework and message
+starts only after those message analyses have ended. If reading fails, the sync still runs with
+what is already read, the page says so, and the next refresh sends the unread messages again. A
+message whose paid answer was unusable three times is left for the button. If the connection broke
+while a batch was being sent, it may have been paid for: its messages are never sent again
+automatically, and the page says so. Opening or refreshing the page never submits analysis requests. The batch never reads Wilma, so homework and message
 refreshes keep working while it runs; only the short calendar step afterwards holds them. That step
 uses the saved message snapshot and reads only exams and timetables from Wilma.
 
 When nothing needs analysing the same button reads **Synkkaa kalenteri** and stays usable: it
-runs the calendar sync alone, which is the only way an unchecked calendar item or exam reaches
-Google. It submits no analysis requests and therefore costs nothing.
+runs the calendar sync alone, so an unchecked calendar item or exam reaches Google without
+waiting for the next automatic refresh. It submits no analysis requests and therefore costs nothing.
 
 Each logical result is cached in SQLite by the exact sender, subject, body, Helsinki date, and
 analyzer version. Existing per-child cache entries are reused and promoted when matching messages
@@ -287,16 +291,16 @@ V1 syncs three kinds of source data:
 Each sync fetches lessons from the current week through six months ahead. Future managed lessons
 that have disappeared from Wilma are removed from the child calendar; other calendar events are
 untouched. Removal is skipped if Wilma returns no valid timetable or malformed lesson data, so
-an ambiguous upstream response cannot empty a child calendar. The shared calendar includes only Sonnet results that were previously requested
-explicitly and have reached the local cache. Sync never analyzes missing results. A one-time
+an ambiguous upstream response cannot empty a child calendar. The shared calendar includes only Sonnet results that
+have reached the local cache. A one-time
 historical backfill is intentionally outside the v1 application workflow and can be handled
 manually.
 
 Every message-derived item and every exam has a checkbox: under **Kalenteriin:** on the message
 view, and in the **Kokeet** section of **Kotitehtävät**. Unchecking one drops it — the next sync
 neither writes it nor leaves an event it wrote earlier, and re-checking the same box brings it
-back. The box saves immediately, but nothing reaches Google until the next sync, which only
-the message view's sync button starts. Dropping is by source id, so it survives re-analysis of the same message and a Wilma
+back. The box saves immediately, but nothing reaches Google until the next sync, automatic or
+from the message view's button. Dropping is by source id, so it survives re-analysis of the same message and a Wilma
 refetch of the same exam. Lessons have no checkbox: they are reconciled against Wilma on every
 sync, which would overwrite a drop.
 
@@ -304,8 +308,9 @@ Calendar sync runs as an in-process background job. The start request returns im
 message view refreshes while the job is running, and closing the browser does not cancel it. The
 last finished run is saved in SQLite and shown on the message view until the next one, also after
 a restart: its counts, or what failed (analysis, Wilma, Google not connected, Google permission
-expired, or Google refusing the sync). An application restart interrupts an active sync; it is
-never retried automatically because an interrupted Google write can have an uncertain result.
+expired, or Google refusing the sync). An application restart interrupts an active sync; the
+next automatic refresh syncs again, and events are matched by their stored source id, so they are
+updated and not doubled. A batch that was out is picked up, not sent again.
 If creating a calendar had an uncertain result, the next sync adopts an owned calendar with the
 same name when Google lists one, and otherwise creates it again.
 
