@@ -9,6 +9,11 @@ import { AnalysisStore } from "./store.js";
 import type { FetchedExam, SourceCalendarItem } from "./wilma.js";
 
 const TODAY = "2026-12-01";
+const EXAM_ID = "wilma-exam:school:1:1";
+
+function exam(child: string): FetchedExam {
+  return { sourceId: EXAM_ID, child, subject: "Matematiikka", description: "", date: "2026-12-10", teacher: "" };
+}
 
 function entry(id: string, title: string, date: string, more: Partial<SourceCalendarItem> = {}): SourceCalendarItem {
   return { sourceId: `wilma-message-group:${id}:0`, title, date, time: null, endTime: null, endDate: null, description: null, ...more };
@@ -227,7 +232,7 @@ test("switched off, everything returns except what Eero unticked, and nothing is
 test("past entries are left alone, and an entry on Wilma's exam list is not repeated", async (t) => {
   const world = setup(t);
   world.items = [entry("past", "Aada: Retki", "2026-11-20"), entry("a", "Aada: Matikan koe", "2026-12-10")];
-  world.exams = [{ sourceId: "wilma-exam:school:1:1", child: "Aada", subject: "Matematiikka", description: "", date: "2026-12-10", teacher: "" } as unknown as FetchedExam];
+  world.exams = [exam("Aada")];
   world.answer = () => ({ repeats: [{ keep: "Matematiikka", same: ["Matikan koe"] }] });
   await world.run();
   assert.deepEqual(world.calls[0]!.lines.map((line) => line.title), ["Matikan koe", "Matematiikka"]);
@@ -253,4 +258,77 @@ test("a copy whose message got a new id is not written again", async (t) => {
   world.items = [entry("new", "Aada: Juhla", "2026-12-10")];
   world.superseded = ["wilma-message-group:a:"];
   assert.deepEqual(world.shown(), ["Aada: Juhla"]);
+});
+
+test("an exam hides only entries about its own child, also through a repeat", async (t) => {
+  const world = setup(t);
+  world.exams = [exam("Aada Esimerkki")];
+  world.items = [entry("a", "Aada & Onni: Matikan koe", "2026-12-10")];
+  world.answer = () => ({ repeats: [{ keep: "Matematiikka", same: ["Matikan koe"] }] });
+  await world.run();
+  assert.deepEqual(world.shown(), ["Aada & Onni: Matikan koe"]);
+
+  const chained = setup(t);
+  chained.exams = [exam("Aada Esimerkki")];
+  chained.items = [entry("a", "Aada: Matikan koe", "2026-12-10"), entry("b", "Onni: Koe", "2026-12-10"), entry("c", "Aada: Matikka", "2026-12-10")];
+  chained.answer = () => ({ repeats: [{ keep: "Matikan koe", same: ["Koe"] }, { keep: "Matematiikka", same: ["Matikan koe", "Matikka"] }] });
+  await chained.run();
+  assert.deepEqual(chained.shown(), ["Aada & Onni: Matikan koe"]);
+  assert.match(chained.reason("c")!, /koelistalla/);
+});
+
+test("an exam unticked by hand does not hide the message's entry, before or after the merge", async (t) => {
+  const world = setup(t);
+  world.exams = [exam("Aada")];
+  world.items = [entry("a", "Aada: Matikan koe", "2026-12-10")];
+  world.answer = () => ({ repeats: [{ keep: "Matematiikka", same: ["Matikan koe"] }] });
+  await world.run();
+  assert.deepEqual(world.shown(), []);
+  world.store.setCalendarSourceDropped(EXAM_ID, true);
+  assert.deepEqual(world.shown(), ["Aada: Matikan koe"]);
+  world.items = [];
+  assert.deepEqual(world.shown(), ["Aada: Matikan koe"]);
+
+  const before = setup(t);
+  before.store.setCalendarSourceDropped(EXAM_ID, true);
+  before.exams = [exam("Aada")];
+  before.items = [entry("a", "Aada: Matikan koe", "2026-12-10")];
+  await before.run();
+  assert.deepEqual(before.calls[0]!.lines.map((line) => line.title), ["Matikan koe"]);
+  assert.deepEqual(before.shown(), ["Aada: Matikan koe"]);
+});
+
+test("an entry returns when its exam leaves Wilma's list or the entry gets another child", async (t) => {
+  for (const change of ["exam gone", "child added"]) {
+    const world = setup(t);
+    world.exams = [exam("Aada")];
+    world.items = [entry("a", "Aada: Matikan koe", "2026-12-10")];
+    world.answer = () => ({ repeats: [{ keep: "Matematiikka", same: ["Matikan koe"] }] });
+    await world.run();
+    await world.run();
+    assert.equal(world.calls.length, 1);
+    assert.deepEqual(world.shown(), []);
+    if (change === "exam gone") world.exams = [];
+    else world.items = [entry("a", "Aada & Onni: Matikan koe", "2026-12-10")];
+    if (change === "exam gone") world.answer = () => ({});
+    await world.run();
+    assert.equal(world.shown().length, 1, change);
+  }
+});
+
+test("a hidden repeat without a message returns when the kept entry moves to another day", async (t) => {
+  const world = setup(t);
+  world.google = [entry("old", "Aada: Konsertti", "2026-12-12")];
+  world.items = [entry("a", "Aada: Joulukonsertti", "2026-12-12")];
+  world.answer = () => ({ repeats: [{ keep: "Joulukonsertti", same: ["Konsertti"] }] });
+  await world.run();
+  assert.deepEqual(world.shown(), ["Aada: Joulukonsertti"]);
+  world.google = [];
+  world.items = [entry("a", "Aada: Joulukonsertti", "2026-12-13")];
+  world.answer = () => ({});
+  await world.run();
+  assert.deepEqual(world.shown(), ["Aada: Joulukonsertti", "Aada: Konsertti"]);
+  assert.ok(tidyView(world.store, TODAY).touched.some((row) => row.sourceId === "wilma-message-group:old:0"));
+  world.store.setCalendarTidyEnabled(false);
+  assert.deepEqual(world.shown(), ["Aada: Joulukonsertti", "Aada: Konsertti"]);
 });

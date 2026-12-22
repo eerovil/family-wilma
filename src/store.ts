@@ -45,7 +45,7 @@ export interface CalendarEntry {
   /** Its title has no children's names; they are kept apart so that repeats can be merged. */
   item: SourceCalendarItem;
   children: string[];
-  /** Belonged to a school year not shown yet when it was saved. */
+  /** Was left out at some point: for the next school year, as a repeat or as unwanted. */
   held: boolean;
   decided: boolean;
   /** The entry this one repeats. */
@@ -269,14 +269,29 @@ export class AnalysisStore {
       ON CONFLICT(source_id) DO UPDATE SET item_json = excluded.item_json, children_json = excluded.children_json,
         held = MAX(held, excluded.held)
     `);
-    const undecide = this.db.prepare("UPDATE calendar_entries SET decided = 0, same_as = NULL, reason = NULL, tries = 0 WHERE source_id = ? OR same_as = ?");
+    const changed: string[] = [];
     this.transaction(() => {
       for (const { sourceId, item, children, held } of entries) {
         save.run(sourceId, JSON.stringify(item), JSON.stringify(children), held ? 1 : 0);
         const before = old.get(sourceId);
-        if (before && what(before.item) !== what(item)) undecide.run(sourceId, sourceId);
+        if (before && what(before.item) !== what(item)) changed.push(sourceId);
       }
+      this.undecide(changed);
     });
+  }
+
+  /** These and their repeats are judged again. Until then they are shown. */
+  undecideCalendarEntries(sourceIds: string[]): void {
+    this.transaction(() => this.undecide(sourceIds));
+  }
+
+  private undecide(sourceIds: string[]): void {
+    const undecide = this.db.prepare(`
+      UPDATE calendar_entries SET held = MAX(held, same_as IS NOT NULL OR reason IS NOT NULL),
+        decided = 0, same_as = NULL, reason = NULL, tries = 0
+      WHERE source_id = ? OR same_as = ?
+    `);
+    for (const sourceId of sourceIds) undecide.run(sourceId, sourceId);
   }
 
   saveCalendarDecisions(decisions: Array<Pick<CalendarEntry, "sourceId" | "sameAs" | "reason">>): void {

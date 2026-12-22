@@ -13,6 +13,10 @@ export function heldFrom(today: string): string {
   return `${Number(today.slice(5, 7)) >= 6 ? year + 1 : year}-08-01`;
 }
 
+function isExam(sourceId: string): boolean {
+  return sourceId.startsWith("wilma-exam:");
+}
+
 function lastDay(item: Pick<SourceCalendarItem, "date" | "endDate">): string {
   return item.endDate && item.endDate > item.date ? item.endDate : item.date;
 }
@@ -20,6 +24,12 @@ function lastDay(item: Pick<SourceCalendarItem, "date" | "endDate">): string {
 /** Hiding the repeat loses no day and no differing clock time, whatever the AI says. */
 function covers(kept: SourceCalendarItem, repeat: SourceCalendarItem): boolean {
   return kept.date <= repeat.date && lastDay(repeat) <= lastDay(kept) && (!repeat.time || repeat.time === kept.time);
+}
+
+/** An exam names one child and never gets more names, so it stands only for entries about that child. */
+function examCoversChildren(examChild: string, children: string[]): boolean {
+  return children.length > 0
+    && children.every((child) => child === examChild || child.startsWith(`${examChild} `) || examChild.startsWith(`${child} `));
 }
 
 /** Calendar titles are written as "Child & Child: title". */
@@ -66,8 +76,12 @@ export function tidyView(
       names.set(row.sameAs, [...(names.get(row.sameAs) ?? []), ...row.children]);
     }
     if (dropped.has(row.sourceId) || kept.has(row.sourceId)) continue;
+    // An exam unticked by hand no longer stands for the message's entry.
+    const examDropped = row.sameAs !== null && isExam(row.sameAs) && dropped.has(row.sameAs);
     if (row.item.date >= heldFrom(today)) {
       hidden.set(row.sourceId, "Ensi lukuvuoden merkintä. Tulee kalenteriin kesäkuussa.");
+    } else if (examDropped) {
+      continue;
     } else if (row.reason) {
       hidden.set(row.sourceId, row.reason);
     } else if (row.sameAs) {
@@ -210,12 +224,11 @@ export function tidyDecisions(entries: NumberedEntry[], value: unknown): TidyDec
       if (member === root || !["new", "shown", "hidden"].includes(member.status) || !covers(root.item, member.item)) continue;
       // What was hidden as useless must not take a visible entry with it.
       if (root.status === "hidden" && member.status === "shown") continue;
-      decisions.set(member.sourceId, {
-        sourceId: member.sourceId,
-        sameAs: root.sourceId,
-        reason: root.status === "exam" ? "Sama koe on jo Wilman koelistalla." : null,
-      });
-      for (const other of decisions.values()) if (other.sameAs === member.sourceId) other.sameAs = root.sourceId;
+      // The member's own repeats follow it, so the exam has to stand for their children too.
+      const moved = entries.filter((other) => other === member || decisions.get(other.sourceId)?.sameAs === member.sourceId);
+      if (root.status === "exam" && !moved.every((other) => examCoversChildren(root.children[0]!, other.children))) continue;
+      const reason = root.status === "exam" ? "Sama koe on jo Wilman koelistalla." : null;
+      for (const { sourceId } of moved) decisions.set(sourceId, { sourceId, sameAs: root.sourceId, reason });
     }
   }
   for (const { entry: number, reason } of answer.unwanted) {
@@ -252,6 +265,7 @@ export class CalendarTidy {
     const today = this.dependencies.today();
     const { items, supersededSourcePrefixes } = this.dependencies.projection();
     this.save(items, today);
+    this.releaseFromExams(today);
     if (!anthropic || !this.pending(today).some((row) => row.tries < MAX_TRIES)) return;
 
     // Entries of messages older than the saved list live only in the calendar.
@@ -289,6 +303,13 @@ export class CalendarTidy {
     }));
   }
 
+  /** An entry returns when its exam has left Wilma's list, or when it now names a child the exam is not for. */
+  private releaseFromExams(today: string): void {
+    const exams = new Map(this.dependencies.exams().map((exam) => [exam.sourceId, exam.child]));
+    this.dependencies.store.undecideCalendarEntries(this.coming(today).filter((row) => row.sameAs !== null && isExam(row.sameAs)
+      && !(exams.has(row.sameAs) && examCoversChildren(exams.get(row.sameAs)!, row.children))).map((row) => row.sourceId));
+  }
+
   private pending(today: string): CalendarEntry[] {
     const { store } = this.dependencies;
     const chosen = new Set([...store.droppedCalendarSources(), ...store.keptCalendarSources()]);
@@ -309,7 +330,7 @@ export class CalendarTidy {
     const status = (id: string) => dropped.has(id) ? "removed" : kept.has(id) ? "ticked" : fresh.has(id) ? "new" : hidden.has(id) ? "hidden" : "shown";
     return [
       ...this.coming(today).map((row): NumberedEntry => ({ sourceId: row.sourceId, item: row.item, children: row.children, status: status(row.sourceId), row })),
-      ...this.dependencies.exams().filter((exam) => exam.date >= today).map((exam): NumberedEntry => ({
+      ...this.dependencies.exams().filter((exam) => exam.date >= today && !dropped.has(exam.sourceId)).map((exam): NumberedEntry => ({
         sourceId: exam.sourceId,
         item: { sourceId: exam.sourceId, title: [exam.subject, exam.description].filter(Boolean).join(" — "), date: exam.date, time: null, endDate: null, description: null },
         children: [exam.child],
