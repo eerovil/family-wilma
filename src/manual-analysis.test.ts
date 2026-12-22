@@ -94,6 +94,11 @@ test("manual analysis rejects incomplete results without changing pending state"
     }), /invalid/);
     assert.equal(store.hasPending(analysisIdentity(message())), true);
     assert.equal(adapter.pending().length, 1);
+
+    // A request made before summaries existed is still answered in the old shape.
+    const old = { calendarItems: [], hasOtherContent: true };
+    adapter.import(submitted.batchId, { version: 1, batchId: submitted.batchId, results: [{ customId: "message_0", analysis: old }] });
+    assert.deepEqual(store.get(analysisIdentity(message())), old);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
