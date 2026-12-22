@@ -65,6 +65,14 @@ export const PWA_CLIENT_SCRIPT = `"use strict";
   });
 }());
 (function () {
+  // An installed app comes back from the background with the old page still open.
+  if (!document.querySelector("[data-now-page]")) return;
+  var loaded = Date.now();
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && Date.now() - loaded > 600000) location.reload();
+  });
+}());
+(function () {
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
   var reloading = false;
   var controlled = navigator.serviceWorker.controller !== null;

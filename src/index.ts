@@ -20,13 +20,15 @@ import { HomeworkCacheStore, homeworkCacheIdentity, wilmaCacheIdentity } from ".
 import { HomeworkRefreshJob, type HomeworkRefreshSnapshot } from "./homework-refresh.js";
 import { MessageCacheStore } from "./message-cache.js";
 import { groupMessages, type GroupedMessage } from "./message-group.js";
-import { messageCalendarProjection, type AnalyzedMessage } from "./message-calendar.js";
+import { canonicalMessageSourcePrefix, messageCalendarProjection, type AnalyzedMessage } from "./message-calendar.js";
 import { pollHead } from "./live-refresh.js";
 import { installWilmaRequestLimits, wilmaRequestCount } from "./wilma-http.js";
 import { calendarSyncMustWait, homeworkMustWait, messageRefreshBlocked, type WilmaJobStates } from "./wilma-turn.js";
+import { NOW_VIEW_CSS, renderNowPage } from "./now-view.js";
 import { transientStatus } from "./message-status.js";
 import { THEME_COLOR } from "./pwa-content.js";
 import { pwaAsset } from "./pwa.js";
+import { helsinkiDate } from "./school-days.js";
 import { BackgroundRefresh } from "./background-refresh.js";
 import {
   HOME_ASSISTANT_SCHOOL_DAYS_PATH,
@@ -114,6 +116,7 @@ const analyzeSync = new AnalyzeSyncJob({
   log: (line) => console.log(line),
   sync: async () => {
     const messages = await messagesForCalendarSync();
+    saveTodos(groupMessages(messages));
     const bundle = await timed("calendar sync", () => wilma.fetchAll({ includeLessons: true, includeMessages: false }));
     if (!bundle.lessonWindow) throw new Error("Lesson window was not returned");
     const messageProjection = messageCalendarProjection(cachedMessages(groupMessages(messages)));
@@ -237,7 +240,7 @@ function layout(title: string, body: string, head = ""): string {
     <link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <title>${escapeHtml(title)}</title>${head}<style>
 :root{font-family:system-ui,-apple-system,sans-serif;color:#18212f;background:#f5f7fb}body{margin:0}.wrap{max-width:860px;margin:0 auto;padding:24px 16px 48px}h1{margin:16px 0 28px}.actions{display:grid;gap:18px;margin:48px auto;max-width:520px}.button,button{display:block;width:100%;box-sizing:border-box;border:0;border-radius:14px;padding:18px 20px;background:#1d4ed8;color:white;font-size:1.08rem;font-weight:700;text-align:center;text-decoration:none;cursor:pointer}button:disabled{background:#94a3b8;cursor:wait}.secondary{background:#e5e7eb;color:#111827}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 4px #0002}.important{border-left:6px solid #dc2626}.muted{color:#667085;font-size:.92rem}.pill{display:inline-block;background:#e0e7ff;color:#3730a3;border-radius:99px;padding:3px 8px;margin-right:6px;font-size:.82rem}.error{background:#fee2e2;color:#991b1b;padding:14px;border-radius:12px}.success{background:#dcfce7;color:#166534;padding:14px;border-radius:12px}.analyze-bar{position:sticky;bottom:10px;z-index:2;background:#f5f7fbee;padding:10px 0}.refresh-ready{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));z-index:3}form.inline{display:flex;gap:8px;align-items:end}label{display:block;font-weight:600}input{width:100%;box-sizing:border-box;padding:11px;border:1px solid #cbd5e1;border-radius:9px}.select{display:flex;gap:10px;align-items:center}.select input{width:auto}.toplink{color:#1d4ed8;text-decoration:none}${MESSAGE_CARD_CSS}@media(max-width:520px){.wrap{padding:18px 12px}.actions{margin:32px 0}.button,button{padding:17px 14px}}
-  </style><style>${HOMEWORK_VIEW_CSS}</style></head><body><main class="wrap">${body}</main><script defer src="/pwa.js"></script></body></html>`;
+  </style><style>${HOMEWORK_VIEW_CSS}${NOW_VIEW_CSS}</style></head><body><main class="wrap">${body}</main><script defer src="/pwa.js"></script></body></html>`;
 }
 
 function home(email: string): string {
@@ -246,13 +249,61 @@ function home(email: string): string {
     : email === config.googleAllowedEmail
       ? '<a class="toplink" href="/oauth/google/calendar/start">Yhdistä Google Calendar</a>'
       : '<span class="muted">Kalenterin omistajan pitää yhdistää Google Calendar.</span>';
-  return layout("Family Wilma", `
-<h1>Family Wilma</h1>
-<div class="actions">
-  <a class="button" href="/homework">Kotitehtävät</a>
-  <a class="button" href="/messages">Viestit</a>
-</div>
+  const now = new Date();
+  const load = messageLoad.snapshot();
+  const homework = homeworkRefresh.snapshot();
+  const messages = groupMessages(load.messages);
+  saveTodos(messages);
+  return layout("Family Wilma", `${renderNowPage({
+    now,
+    problems: nowProblems(load, homework, now),
+    openTodos: store.openTodos(helsinkiDate(now)),
+    doneTodos: store.doneTodos(),
+    messages: messages.map((message) => ({ message, analysis: analyzer.cached(message) })),
+    exams: homework.exams,
+    droppedSourceIds: new Set(store.droppedCalendarSources()),
+    schoolDays: homework.schoolDays,
+    homework: homework.homework,
+    pedanet: homework.pedanet,
+  })}
 <p>${google} · <a class="toplink" href="/setup">Asetukset</a></p>`);
+}
+
+/** Idempotent, so a restart between reading a message and saving its things to do loses nothing. */
+function saveTodos(messages: GroupedMessage[]): void {
+  for (const message of messages) {
+    const todos = analyzer.cached(message)?.todos;
+    if (todos?.length) store.saveTodos({
+      messageKey: canonicalMessageSourcePrefix(message),
+      children: message.children,
+      subject: message.subject,
+      sentAt: message.displaySentAt.toISOString(),
+    }, todos);
+  }
+}
+
+const OLD_DATA_MS = 12 * 60 * 60 * 1_000;
+
+/** Everything that could make the front page look calmer than it is. */
+function nowProblems(load: MessageLoadSnapshot, homework: HomeworkRefreshSnapshot, now: Date): string {
+  const jobs = wilmaJobStates();
+  const last = store.lastCalendarSync();
+  const old = ([
+    ["Viestit", load.updatedAt],
+    ["Kotitehtävät", homework.wilmaUpdatedAt],
+    ["Kouluaamut", homework.schoolDaysUpdatedAt],
+    ...(pedanetHomework ? [["Peda.net", homework.pedanetUpdatedAt] as const] : []),
+  ] as const).flatMap(([name, updatedAt]) => !updatedAt
+    ? [`${name}: ei vielä haettu.`]
+    : now.getTime() - new Date(updatedAt).getTime() > OLD_DATA_MS
+      ? [`${name}: tiedot ovat vanhoja, haettu ${formatTimestamp(updatedAt)}.`]
+      : []);
+  const codePage = jobs.homework.state === "mfa" ? "/homework" : "/messages";
+  return [
+    loginCodeNeeded() ? `<div class="error">Wilma pyytää kirjautumiskoodia. <a class="toplink" href="${codePage}">Anna koodi</a></div>` : "",
+    old.length ? `<div class="error">${old.map(escapeHtml).join("<br>")}</div>` : "",
+    last && (last.state === "error" || last.analysisFailed) ? lastCalendarSyncStatus() : "",
+  ].join("");
 }
 
 function homeworkPage(snapshot: HomeworkRefreshSnapshot): string {
@@ -591,6 +642,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
       return redirect(res, safeReturnPath(form.get("returnTo")));
     }
+    if (req.method === "POST" && url.pathname === "/todos/done") {
+      const form = await readForm(req);
+      const id = form.get("id")?.trim();
+      if (!id) return send(res, 400, busyPage("Tehtävää ei tunnistettu."));
+      store.setTodoDone(id, form.get("done") === "1");
+      if (req.headers["x-family-wilma-async"] === "1") {
+        res.writeHead(204, { "cache-control": "no-store" });
+        res.end();
+        return;
+      }
+      return redirect(res, "/");
+    }
     if (req.method === "GET" && url.pathname === "/setup") return send(res, 200, setupPage(email));
     if (req.method === "POST" && url.pathname === "/logout") {
       sessions.destroySession(token);
@@ -698,7 +761,7 @@ function knownRoute(pathname: string): string {
   return new Set([
     "/", "/healthz", "/oauth/google/start", "/oauth/google/calendar/start", "/oauth/google/callback", "/setup",
     "/logout", "/homework", "/homework/refresh", "/messages", "/messages/refresh", "/messages/analyze", "/mfa",
-    "/calendar/drop",
+    "/calendar/drop", "/todos/done",
     "/setup/discover", HOME_ASSISTANT_SCHOOL_DAYS_PATH, KITCHEN_HOMEWORK_PATH,
   ]).has(pathname) ? pathname : "unknown";
 }

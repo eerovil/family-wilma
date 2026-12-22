@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
-import { AnalysisStore, type CalendarItem, type MessageAnalysis } from "./store.js";
+import { AnalysisStore, type CalendarItem, type MessageAnalysis, type TodoItem } from "./store.js";
 
 /** Part of every saved answer's key. Changing it pays for all messages again and mixes up unticked calendar items. */
 export const ANALYZER_VERSION = "family-wilma-v1-2026-09-14";
@@ -30,8 +30,21 @@ const ANALYSIS_SCHEMA = {
       },
     },
     hasOtherContent: { type: "boolean" },
+    summary: { type: "string" },
+    todos: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          deadline: { anyOf: [{ type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, { type: "null" }] },
+        },
+        required: ["title", "deadline"],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["calendarItems", "hasOtherContent"],
+  required: ["calendarItems", "hasOtherContent", "summary", "todos"],
   additionalProperties: false,
 } as const;
 
@@ -39,7 +52,7 @@ const ANALYSIS_OUTPUT_FORMAT = jsonSchemaOutputFormat(ANALYSIS_SCHEMA);
 
 export const ANALYSIS_INSTRUCTIONS = [
   "You extract calendar-worthy facts from Finnish school/daycare Wilma messages for a parent.",
-  "Return JSON matching: {\"calendarItems\":[{\"title\":string,\"date\":\"YYYY-MM-DD\",\"time\":string|null,\"endDate\":\"YYYY-MM-DD\"|null,\"description\":string|null}],\"hasOtherContent\":boolean}.",
+  "Return JSON matching: {\"calendarItems\":[{\"title\":string,\"date\":\"YYYY-MM-DD\",\"time\":string|null,\"endDate\":\"YYYY-MM-DD\"|null,\"description\":string|null}],\"hasOtherContent\":boolean,\"summary\":string,\"todos\":[{\"title\":string,\"deadline\":\"YYYY-MM-DD\"|null}]}.",
   "hasOtherContent is true whenever meaningful information would be lost if the parent saw only the calendar items. When uncertain, use true.",
   "Do not invent dates. Resolve relative dates using the message sent date where possible; otherwise omit that calendar item.",
   "List what the child takes part in or must do: exams, trips, class events, changed school hours, days off, parents' evenings, and forms or gear to bring. When you cannot tell whether a school date concerns the child, list it.",
@@ -49,6 +62,10 @@ export const ANALYSIS_INSTRUCTIONS = [
   "- sign-up, application and audition dates for something optional.",
   "- hobby or music group timetables that cover several groups, when the message does not say which group is the child's.",
   "- staff changes and absences, closures of a library or office, and tests or changes of public systems.",
+  "summary is one short Finnish sentence, at most about 100 characters, with the point of the message for this family. Do not repeat the child's name or the sender.",
+  "todos lists what the parent or the child must actively do: answer, return a form, pay, book a time, bring gear. Write each title as a short Finnish instruction that is clear without the message, for example \"Palauta retkilupa\".",
+  "deadline is the last day to do it, or the day the thing is needed. Use null when the message gives none; never guess one.",
+  "Do not list as todos: only attending something, reading the message, or anything optional. Mention an optional offer in the summary instead. Use an empty list when nothing must be done.",
 ];
 
 export interface AnalyzableMessage {
@@ -92,6 +109,17 @@ export function normaliseTime(value: string | null | undefined): { time: string;
   return { time, endTime: endTime && endTime > time ? endTime : null };
 }
 
+/** Absent in answers from before the front page needed them, and in batches sent before that. */
+export function parseTodos(value: unknown): TodoItem[] {
+  if (!Array.isArray(value)) throw new Error("analysis todos was not an array");
+  return value.map((entry) => {
+    const item = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    const title = nullableString(item.title);
+    if (!title) throw new Error("todo needs a title");
+    return { title, deadline: isDate(item.deadline) ? item.deadline : null };
+  });
+}
+
 export function parseAnalysis(value: unknown): MessageAnalysis {
   if (!value || typeof value !== "object") throw new Error("analysis was not an object");
   const object = value as Record<string, unknown>;
@@ -109,9 +137,12 @@ export function parseAnalysis(value: unknown): MessageAnalysis {
       description: nullableString(item.description),
     };
   });
+  const summary = nullableString(object.summary);
   return {
     calendarItems,
     hasOtherContent: object.hasOtherContent !== false,
+    ...(summary ? { summary } : {}),
+    ...(object.todos === undefined ? {} : { todos: parseTodos(object.todos) }),
   };
 }
 

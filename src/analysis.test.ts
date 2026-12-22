@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
-import { ANALYSIS_INSTRUCTIONS, analysisIdentity, MessageAnalyzer, normaliseTime } from "./analysis.js";
+import { ANALYSIS_INSTRUCTIONS, ANALYZER_VERSION, analysisIdentity, MessageAnalyzer, normaliseTime, parseAnalysis } from "./analysis.js";
 import { AnalysisStore } from "./store.js";
 
 test("message analysis requests and consumes schema-constrained JSON", async () => {
@@ -64,6 +64,17 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("an answer carries a summary and todos, and an answer without them still counts", () => {
+  const old = { calendarItems: [], hasOtherContent: false };
+  assert.deepEqual(parseAnalysis(old), old);
+  assert.deepEqual(parseAnalysis({ ...old, summary: " Retki. ", todos: [{ title: " Palauta lupa ", deadline: "2027-01-15" }, { title: "Vastaa", deadline: null }] }), {
+    ...old, summary: "Retki.", todos: [{ title: "Palauta lupa", deadline: "2027-01-15" }, { title: "Vastaa", deadline: null }],
+  });
+  assert.throws(() => parseAnalysis({ ...old, summary: "Retki.", todos: [{ title: "", deadline: null }] }), /todo needs a title/);
+  // Another version would pay for every message again and mix up unticked calendar items.
+  assert.equal(ANALYZER_VERSION, "family-wilma-v1-2026-09-14");
 });
 
 test("notice and inbox message ids use separate analysis identities", () => {

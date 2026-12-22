@@ -2,10 +2,15 @@
 
 Family Wilma is a small self-hosted app for one household. It combines messages from several Wilma accounts into one view, uses Claude Sonnet to pull out calendar-worthy information, highlights messages that contain important non-calendar content, and syncs dated items to Google Calendar.
 
-The normal daily-use screen intentionally has two primary actions:
+The front page answers "what do we need to do for school now" without opening a message:
 
-- **Kotitehtävät**
-- **Näytä viimeiset 30 päivää**
+- **Tehtävää** — things to do from the messages, nearest deadline first. One tick is enough for
+  the household; ticked things stay under **Tehdyt**, and a thing leaves the day after its deadline.
+- **Tulevat kokeet**, and each child's next school morning
+- each child's two latest homework days, and the last 7 days' messages as one line each
+
+It says so when messages, homework or the calendar have not been updated or read. **Kotitehtävät**
+and **Viestit** open the full views.
 
 **Kotitehtävät** reads each discovered child's Wilma overview and presents one combined
 chronological list, newest first, under one weekday-and-date heading per day
@@ -13,7 +18,8 @@ chronological list, newest first, under one weekday-and-date heading per day
 
 Many teachers write the homework into the lesson diary (Tuntipäiväkirja) instead of Wilma's
 separate homework field, so the view also reads each child's per-subject group pages and shows
-the last 14 days of diary entries, marked with a **Tuntipäiväkirja** pill. The diary text is
+the last 14 days of diary entries, marked with a **Tuntipäiväkirja** pill. A homework row whose
+text is already inside the same child's diary row for that day and subject is shown only once. The diary text is
 shown exactly as the teacher wrote it — topic and homework together — because splitting the two
 apart reliably is not possible. Subjects whose teacher keeps no diary simply do not appear. If
 the diary cannot be read, the rest of the homework is still shown and the failure is reported
@@ -186,11 +192,14 @@ The cached structured result is split into:
 ```json
 {
   "calendarItems": [],
-  "hasOtherContent": true
+  "hasOtherContent": true,
+  "summary": "Retki on perjantaina, lupa palautettava torstaina.",
+  "todos": [{ "title": "Palauta retkilupa", "deadline": "2027-01-14" }]
 }
 ```
 
-`calendarItems` feeds calendar sync. `hasOtherContent` drives highlighting. The prompt and parser are deliberately conservative: uncertainty means highlight, not hide.
+`calendarItems` feeds calendar sync. `hasOtherContent` drives highlighting. `summary` and `todos`
+feed the front page; messages read before they existed have neither and show their title. The prompt and parser are deliberately conservative: uncertainty means highlight, not hide.
 
 ### Google Calendar
 

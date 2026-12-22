@@ -3,7 +3,7 @@ import type { MessageAnalysis } from "./store.js";
 import { canonicalMessageSourcePrefix } from "./message-calendar.js";
 import type { GroupedMessage } from "./message-group.js";
 
-export const MESSAGE_CARD_CSS = ".card{max-width:100%;overflow-wrap:anywhere;word-break:break-word}.card[hidden]{display:none}.card details,.card summary{min-width:0}.card summary{cursor:pointer}.card summary h2{display:inline}.card summary .muted{margin-bottom:12px}.message-body{white-space:pre-wrap;line-height:1.45;overflow-wrap:anywhere}.calendar{margin-top:12px;padding-top:10px;border-top:1px solid #e5e7eb}.calendar-choice{display:flex;align-items:flex-start;gap:8px;margin:6px 0}.calendar-choice input[type=checkbox]{width:auto;margin:2px 0 0;flex:none}.calendar-choice label{font-weight:400;line-height:1.35}.calendar-choice label.dropped{text-decoration:line-through}.calendar-choice-submit{width:auto;padding:4px 10px;font-size:.82rem}.message-filters{display:grid;gap:12px;margin:18px 0 22px}.message-filter-group{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.message-filter-label{width:100%;font-size:.82rem;font-weight:700;color:#667085}.message-filter{display:inline-flex;width:auto;padding:8px 12px;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;font-size:.9rem;font-weight:650}.message-filter[aria-pressed=true]{border-color:#1d4ed8;background:#1d4ed8;color:white}";
+export const MESSAGE_CARD_CSS = ".card{max-width:100%;overflow-wrap:anywhere;word-break:break-word}.card[hidden]{display:none}.card details,.card summary{min-width:0}.card summary{cursor:pointer}.card summary h2{display:inline}.card summary .muted{margin-bottom:12px}.message-body{scroll-margin-top:120px;white-space:pre-wrap;line-height:1.45;overflow-wrap:anywhere}.calendar{margin-top:12px;padding-top:10px;border-top:1px solid #e5e7eb}.calendar-choice{display:flex;align-items:flex-start;gap:8px;margin:6px 0}.calendar-choice input[type=checkbox]{width:auto;margin:2px 0 0;flex:none}.calendar-choice label{font-weight:400;line-height:1.35}.calendar-choice label.dropped{text-decoration:line-through}.calendar-choice-submit{width:auto;padding:4px 10px;font-size:.82rem}.message-filters{display:grid;gap:12px;margin:18px 0 22px}.message-filter-group{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.message-filter-label{width:100%;font-size:.82rem;font-weight:700;color:#667085}.message-filter{display:inline-flex;width:auto;padding:8px 12px;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;font-size:.9rem;font-weight:650}.message-filter[aria-pressed=true]{border-color:#1d4ed8;background:#1d4ed8;color:white}";
 
 export const MESSAGE_FILTER_CLIENT_SCRIPT = `"use strict";
 (function () {
@@ -59,8 +59,13 @@ export function renderCalendarChoice(options: {
     + `</form>`;
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
+}
+
+/** The message's place on the message page; a link to it also opens the message. */
+export function messageAnchor(messageKey: string): string {
+  return `viesti-${createHash("sha256").update(messageKey).digest("hex").slice(0, 16)}`;
 }
 
 function filterToken(kind: "account" | "child", value: string): string {
@@ -111,6 +116,6 @@ export function renderMessageCard(options: {
 <div>${message.sourceType === "notice" ? '<span class="pill">Tiedote</span>' : ""}${message.children.map((child) => `<span class="pill">${escapeHtml(child)}</span>`).join("")}${hasOtherContent ? '<span class="pill">Sisältää muutakin tärkeää</span>' : ""}</div>
 <details>
 <summary><h2>${escapeHtml(message.subject)}</h2><p class="muted">${escapeHtml(message.sender)} · ${escapeHtml(message.displaySentAt.toLocaleString("fi-FI", { timeZone: "Europe/Helsinki" }))} · ${state}</p></summary>
-<div class="message-body">${escapeHtml(message.content)}</div>
+<div class="message-body" id="${messageAnchor(prefix)}">${escapeHtml(message.content)}</div>
 </details>${items}</article>`;
 }

@@ -53,9 +53,12 @@ test("manual analysis queues selected content privately and imports a complete r
         analysis: {
           calendarItems: [{ title: "Retki", date: "2026-09-20", time: null, endDate: null, description: null }],
           hasOtherContent: true,
+          summary: "Retki sunnuntaina.",
+          todos: [{ title: "Palauta lupa", deadline: null }],
         },
       }],
     }), { imported: 1 });
+    assert.deepEqual(store.get(analysisIdentity(message()))?.todos, [{ title: "Palauta lupa", deadline: null }]);
 
     assert.equal(store.get(analysisIdentity(message()))?.calendarItems[0]?.title, "Retki");
     assert.equal(adapter.statuses()[0]?.status, "ended");

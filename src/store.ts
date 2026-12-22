@@ -11,9 +11,29 @@ export interface CalendarItem {
   description: string | null;
 }
 
+export interface TodoItem {
+  title: string;
+  /** Last day to do it, YYYY-MM-DD. */
+  deadline: string | null;
+}
+
 export interface MessageAnalysis {
   calendarItems: CalendarItem[];
   hasOtherContent: boolean;
+  /** One line for the front page. Messages read before it existed have neither this nor todos. */
+  summary?: string;
+  todos?: TodoItem[];
+}
+
+/** One thing to do, kept apart from the 30-day message copy because a deadline can be later. */
+export interface SavedTodo extends TodoItem {
+  id: string;
+  children: string[];
+  /** The message it came from: its calendar source prefix and its title. */
+  messageKey: string;
+  subject: string;
+  sentAt: string;
+  doneAt: string | null;
 }
 
 export interface AnalysisIdentity {
@@ -107,6 +127,16 @@ export class AnalysisStore {
         source_id TEXT PRIMARY KEY,
         dropped_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS todos (
+        todo_id TEXT PRIMARY KEY,
+        message_key TEXT NOT NULL,
+        children_json TEXT NOT NULL,
+        title TEXT NOT NULL,
+        deadline TEXT,
+        subject TEXT NOT NULL,
+        sent_at TEXT NOT NULL,
+        done_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS last_calendar_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         sync_json TEXT NOT NULL
@@ -144,6 +174,41 @@ export class AnalysisStore {
     } else {
       this.db.prepare("DELETE FROM dropped_calendar_sources WHERE source_id = ?").run(sourceId);
     }
+  }
+
+  /** Safe to repeat: a saved row keeps its tick. */
+  saveTodos(message: Pick<SavedTodo, "messageKey" | "children" | "subject" | "sentAt">, todos: TodoItem[]): void {
+    const insert = this.db.prepare(`
+      INSERT INTO todos (todo_id, message_key, children_json, title, deadline, subject, sent_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(todo_id) DO UPDATE SET children_json = excluded.children_json
+      WHERE children_json <> excluded.children_json
+    `);
+    todos.forEach((todo, index) => insert.run(`${message.messageKey}${index}`, message.messageKey,
+      JSON.stringify(message.children), todo.title, todo.deadline, message.subject, message.sentAt));
+  }
+
+  /** Not done and not past the deadline on the given Helsinki date; nearest deadline first, undated last. */
+  openTodos(today: string): SavedTodo[] {
+    return this.selectTodos("done_at IS NULL AND (deadline IS NULL OR deadline >= ?) ORDER BY deadline IS NULL, deadline, sent_at DESC, todo_id", today);
+  }
+
+  doneTodos(): SavedTodo[] {
+    return this.selectTodos("done_at IS NOT NULL ORDER BY done_at DESC, todo_id");
+  }
+
+  setTodoDone(id: string, done: boolean, now = new Date()): void {
+    this.db.prepare("UPDATE todos SET done_at = CASE WHEN ? THEN COALESCE(done_at, ?) END WHERE todo_id = ?")
+      .run(done ? 1 : 0, now.toISOString(), id);
+  }
+
+  private selectTodos(where: string, ...values: string[]): SavedTodo[] {
+    const rows = this.db.prepare(`
+      SELECT todo_id AS id, message_key AS messageKey, children_json AS children, title, deadline, subject,
+             sent_at AS sentAt, done_at AS doneAt
+      FROM todos WHERE ${where}
+    `).all(...values) as unknown as Array<Omit<SavedTodo, "children"> & { children: string }>;
+    return rows.map((row) => ({ ...row, children: JSON.parse(row.children) as string[] }));
   }
 
   lastCalendarSync(): LastCalendarSync | null {
