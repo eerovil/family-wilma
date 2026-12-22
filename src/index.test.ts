@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -259,6 +260,87 @@ test("health stays public while application pages require Google sign-in", async
   } finally {
     child.kill("SIGTERM");
     await new Promise((resolve) => child.once("exit", resolve));
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("the timer reads a new message without a button, and the page tells when reading failed", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "family-wilma-timed-"));
+  const port = await availablePort();
+  const aiPort = await availablePort();
+  // Wilma answers nothing here, so the saved message list stays in use.
+  const account = { id: "school", baseUrl: `http://127.0.0.1:${await availablePort()}`, username: "u", password: "p", profiles: [], includeLessons: true };
+  const seeded = {
+    accountId: "school", studentNumber: "1", child: "Test child", messageId: 7,
+    subject: "New message", sender: "Teacher", sentAt: new Date(), content: "Trip on 20 May.",
+  };
+  new MessageCacheStore(dataDir, wilmaCacheIdentity([account])).put({ messages: [seeded], structuredCalendarItems: [] }, "2026-01-01T00:00:00.000Z");
+  const store = new AnalysisStore(dataDir);
+  const sent: Array<{ requests: Array<{ params: { model: string } }> }> = [];
+  const ai = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => { body += chunk.toString(); });
+    req.on("end", () => {
+      const batch = {
+        id: "batch-1", type: "message_batch", processing_status: "ended", results_url: `http://127.0.0.1:${aiPort}/results`,
+        request_counts: { succeeded: 1, errored: 0, canceled: 0, expired: 0, processing: 0 },
+      };
+      if (req.method === "POST") sent.push(JSON.parse(body) as (typeof sent)[number]);
+      const results = req.url?.includes("results");
+      res.writeHead(200, { "content-type": results ? "application/x-jsonl" : "application/json" });
+      res.end(results
+        ? `${JSON.stringify({ custom_id: "message_0", result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: '{"calendarItems":[{"title":"Trip","date":"2027-05-20","time":null,"endDate":null,"description":null}],"hasOtherContent":false}' }] } } })}\n`
+        : JSON.stringify(batch));
+    });
+  });
+  await new Promise<void>((resolve) => ai.listen(aiPort, "127.0.0.1", resolve));
+  const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "index.js")], {
+    env: {
+      ...process.env,
+      PORT: String(port), APP_BASE_URL: `http://127.0.0.1:${port}`, DATA_DIR: dataDir,
+      ANTHROPIC_API_KEY: "test", ANTHROPIC_BASE_URL: `http://127.0.0.1:${aiPort}`,
+      GOOGLE_CLIENT_ID: "test-client", GOOGLE_CLIENT_SECRET: "test-secret",
+      GOOGLE_ALLOWED_EMAIL: "owner@example.com", GOOGLE_ALLOWED_LOGIN_EMAILS: "owner@example.com",
+      WILMA_ACCOUNTS_JSON: JSON.stringify([account]), BACKGROUND_REFRESH_HOURS: "3",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("the timed run did not finish")), 30_000);
+      child.once("exit", (code) => reject(new Error(`server exited ${code}`)));
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (/calendar sync (done|failed)/.test(chunk.toString())) {
+          clearTimeout(timeout);
+          resolve();
+        }
+      });
+    });
+    // The outcome is saved just after that log line.
+    for (let tries = 0; !store.lastCalendarSync() && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]?.requests.length, 1);
+    assert.equal(sent[0]?.requests[0]?.params.model, "claude-sonnet-5-6");
+    assert.equal(store.get(analysisIdentity(groupMessages([seeded])[0]!))?.calendarItems[0]?.title, "Trip");
+    assert.equal(store.lastCalendarSync()?.analysisFailed, false);
+
+    store.saveLastCalendarSync({
+      finishedAt: "2026-10-05T08:00:00.000Z", state: "success", errorCategory: null, analysisFailed: true,
+      result: { created: 1, updated: 0, unchanged: 0, deleted: 0, skipped: 0 },
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const db = new DatabaseSync(join(dataDir, "family-wilma.sqlite"));
+    db.prepare("INSERT INTO user_sessions (token_hash, expires_at, created_at, last_seen_at, email) VALUES (?, ?, ?, ?, ?)")
+      .run(createHash("sha256").update("timed-token").digest("hex"), now + 3600, now, now, "owner@example.com");
+    db.close();
+    const page = await (await fetch(`http://127.0.0.1:${port}/messages`, { headers: { cookie: "family_wilma_session=timed-token" } })).text();
+    assert.match(page, /data-analysis-failed>Osaa viesteistä ei saatu luettua/);
+    assert.match(page, /data-last-calendar-sync="success"/);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.once("exit", resolve));
+    ai.closeAllConnections();
+    await new Promise((resolve) => ai.close(resolve));
     rmSync(dataDir, { recursive: true, force: true });
   }
 });

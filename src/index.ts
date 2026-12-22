@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { URL } from "node:url";
 import { loadConfig } from "./config.js";
 import { analysisIdentities, analysisIdentity, MessageAnalyzer } from "./analysis.js";
-import { AnalyzeSyncJob, formatDuration, SYNC_ERROR_MESSAGES, type AnalyzeSyncSnapshot } from "./analyze-sync.js";
+import { AnalyzeSyncJob, formatDuration, startTimedAnalyzeSync, SYNC_ERROR_MESSAGES, type AnalyzeSyncSnapshot } from "./analyze-sync.js";
 import { AnalysisBatchService, type AnalysisBatchAdapter } from "./batch-analysis.js";
 import { ManualAnalysisAdapter } from "./manual-analysis.js";
 import { calendarSyncErrorCategory, GoogleCalendarService } from "./google.js";
@@ -108,8 +108,8 @@ const messageLoad = new MessageLoadJob({
 const analyzeSync = new AnalyzeSyncJob({
   submit: (messages) => batches.submit(messages),
   refresh: () => batches.refresh(),
-  pending: (message) => analysisIdentities(message).some((identity) => store.hasPending(identity)),
-  statuses: () => batches.statuses(),
+  pending: (message) => analysisIdentities(message).some((identity) => store.hasPending(identity, ["in_progress"])),
+  unread: (message) => !analyzer.cached(message) && !analysisIdentities(message).some((identity) => store.hasPending(identity)),
   waitForWilmaTurn: () => waitWhile(() => calendarSyncMustWait(wilmaJobStates())),
   log: (line) => console.log(line),
   sync: async () => {
@@ -131,14 +131,17 @@ const analyzeSync = new AnalyzeSyncJob({
   saveResult: (sync) => store.saveLastCalendarSync(sync),
 });
 
+/** After this many paid but unusable answers only the button sends a message again. */
+const MAX_TIMED_READS = 3;
+
 const backgroundRefresh = new BackgroundRefresh({
   intervalHours: config.backgroundRefreshHours,
   steps: [
     {
       name: "messages",
       run: async () => {
-        if (messageLoad.snapshot().state === "mfa") return "mfa";
-        await waitWhile(() => messageRefreshBlocked(wilmaJobStates()));
+        await waitWhile(() => messageRefreshBlocked(wilmaJobStates()) && !loginCodeNeeded());
+        if (loginCodeNeeded()) return "mfa";
         messageLoad.start({ force: true });
         await messageLoad.wait();
         return messageLoad.snapshot().state === "mfa" ? "mfa" : "done";
@@ -147,10 +150,23 @@ const backgroundRefresh = new BackgroundRefresh({
     {
       name: "homework",
       run: async () => {
-        if (homeworkRefresh.snapshot().state === "mfa") return "mfa";
+        if (loginCodeNeeded()) return "mfa";
         homeworkRefresh.start({ force: true });
         await homeworkRefresh.wait();
         return homeworkRefresh.snapshot().state === "mfa" ? "mfa" : "done";
+      },
+    },
+    {
+      name: "calendar",
+      run: async () => {
+        if (loginCodeNeeded()) return "mfa";
+        startTimedAnalyzeSync(analyzeSync, groupMessages(messageLoad.snapshot().messages), {
+          // A manual queue waits for a person, so the timer only syncs there.
+          mayRead: (message) => config.analysisMode === "anthropic"
+            && store.unusableAnswers(analysisIdentity(message)) < MAX_TIMED_READS,
+          onMfa: () => reportError(new Error("Timed calendar sync stopped: Wilma asked for a login code"), { operation: "background_refresh.calendar" }),
+        });
+        return "done";
       },
     },
   ],
@@ -169,6 +185,12 @@ function wilmaJobStates(): WilmaJobStates {
     messages: messageLoad.snapshot().state,
     sync: analyzeSync.snapshot().state,
   };
+}
+
+/** The timer never waits for a person: with a code outstanding it skips its Wilma steps. */
+function loginCodeNeeded(): boolean {
+  const jobs = wilmaJobStates();
+  return [jobs.messages, jobs.homework.state, jobs.sync].includes("mfa");
 }
 
 async function waitWhile(busy: () => boolean): Promise<void> {
@@ -325,14 +347,17 @@ function analyzeSyncStatus(snapshot: AnalyzeSyncSnapshot): { html: string; refre
 function lastCalendarSyncStatus(): string {
   const last = store.lastCalendarSync();
   if (!last) return "";
+  const reading = last.analysisFailed
+    ? '<div class="error" data-analysis-failed>Osaa viesteistä ei saatu luettua. Yritetään uudelleen seuraavassa päivityksessä.</div>'
+    : "";
   const when = escapeHtml(formatTimestamp(last.finishedAt));
   if (last.state === "success" && last.result) {
     const result = last.result;
     const skipped = result.skipped ? `, ohitettu ${result.skipped}` : "";
-    return `<p class="muted" data-last-calendar-sync="success">Viimeisin synkronointi ${when}: luotu ${result.created}, päivitetty ${result.updated}, poistettu ${result.deleted}, ennallaan ${result.unchanged}${skipped}.</p>`;
+    return `${reading}<p class="muted" data-last-calendar-sync="success">Viimeisin synkronointi ${when}: luotu ${result.created}, päivitetty ${result.updated}, poistettu ${result.deleted}, ennallaan ${result.unchanged}${skipped}.</p>`;
   }
   const message = SYNC_ERROR_MESSAGES[last.errorCategory ?? "google_failed"] ?? SYNC_ERROR_MESSAGES.google_failed;
-  return `<div class="error" data-last-calendar-sync="error">Viimeisin synkronointi ${when} epäonnistui. ${escapeHtml(message)}</div>`;
+  return `${reading}<div class="error" data-last-calendar-sync="error">Viimeisin synkronointi ${when} epäonnistui. ${escapeHtml(message)}</div>`;
 }
 
 function cachedMessages(messages: GroupedMessage[]): AnalyzedMessage[] {
@@ -362,7 +387,7 @@ function messageCards(messages: GroupedMessage[]): string {
   return messages.map((message) => renderMessageCard({
     message,
     analysis: analyzer.cached(message),
-    pending: analysisIdentities(message).some((identity) => store.hasPending(identity)),
+    pending: analysisIdentities(message).some((identity) => store.hasPending(identity, ["in_progress"])),
     droppedSourceIds,
   })).join("");
 }
@@ -372,6 +397,8 @@ function batchStatus(): { html: string; active: boolean } {
   const active = config.analysisMode === "anthropic" && statuses.some((status) => status.status === "in_progress");
   const html = statuses.flatMap((status) => {
     if (status.status === "submitting") {
+      // Its messages have left the 30-day view by then.
+      if (Date.now() - new Date(status.updatedAt).getTime() > 31 * 24 * 60 * 60 * 1_000) return [];
       return [config.analysisMode === "manual"
         ? '<div class="error">Paikallisen analyysipyynnön tallennus jäi kesken.</div>'
         : '<div class="error">Batch-lähetyksen tila jäi epävarmaksi. Viestejä ei lähetetä automaattisesti uudelleen.</div>'];

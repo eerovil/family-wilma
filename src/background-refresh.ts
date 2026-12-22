@@ -21,8 +21,8 @@ interface BackgroundRefreshDependencies {
  * Refreshes messages, homework and the school mornings on a timer so the saved
  * views, and Home Assistant's dawn light, stay current without anyone opening
  * the app. Steps run one after another so Wilma never sees two logins at once.
- * It never starts AI analysis or calendar sync: those cost money or write to
- * Google and stay behind their buttons.
+ * The last step starts AI reading of new messages and the calendar sync, but
+ * does not wait for them.
  */
 export class BackgroundRefresh {
   private running: Promise<void> | null = null;

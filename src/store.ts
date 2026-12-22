@@ -47,6 +47,8 @@ export interface LastCalendarSync {
   state: "success" | "error";
   result: { created: number; updated: number; unchanged: number; deleted: number; skipped: number } | null;
   errorCategory: SyncErrorCategory | null;
+  /** Some messages could not be read in this run; the sync itself still ran. */
+  analysisFailed?: boolean;
 }
 
 export interface PendingAnalysisBatch {
@@ -96,6 +98,7 @@ export class AnalysisStore {
         content_hash TEXT NOT NULL,
         analyzer_version TEXT NOT NULL,
         imported INTEGER NOT NULL DEFAULT 0,
+        unusable INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (batch_id, custom_id),
         FOREIGN KEY (batch_id) REFERENCES analysis_batches(batch_id)
       );
@@ -113,6 +116,10 @@ export class AnalysisStore {
     if (!batchColumns.some((column) => column.name === "provider_batch_id")) {
       this.db.exec("ALTER TABLE analysis_batches ADD COLUMN provider_batch_id TEXT");
       this.db.exec("UPDATE analysis_batches SET provider_batch_id = batch_id");
+    }
+    const itemColumns = this.db.prepare("PRAGMA table_info(analysis_batch_items)").all() as unknown as Array<{ name: string }>;
+    if (!itemColumns.some((column) => column.name === "unusable")) {
+      this.db.exec("ALTER TABLE analysis_batch_items ADD COLUMN unusable INTEGER NOT NULL DEFAULT 0");
     }
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS analysis_batches_provider_id ON analysis_batches(provider_batch_id)");
   }
@@ -230,15 +237,16 @@ export class AnalysisStore {
     `).run(providerBatchId, new Date().toISOString(), batchId);
   }
 
-  hasPending(identity: AnalysisIdentity): boolean {
+  /** "submitting" means the sending ended unclearly: it may have been paid for, but no answer will come. */
+  hasPending(identity: AnalysisIdentity, statuses: Array<"submitting" | "in_progress"> = ["submitting", "in_progress"]): boolean {
     const { key } = this.key(identity);
     const row = this.db.prepare(`
       SELECT 1 AS present
       FROM analysis_batch_items i
       JOIN analysis_batches b ON b.batch_id = i.batch_id
-      WHERE i.cache_key = ? AND b.status IN ('submitting', 'in_progress')
+      WHERE i.cache_key = ? AND b.status IN (${statuses.map(() => "?").join(", ")})
       LIMIT 1
-    `).get(key) as { present: number } | undefined;
+    `).get(key, ...statuses) as { present: number } | undefined;
     return Boolean(row);
   }
 
@@ -285,6 +293,17 @@ export class AnalysisStore {
     }
   }
 
+  /** Remembers a paid answer that could not be used, so the timer does not buy it again and again. */
+  markUnusable(batchId: string, customId: string): void {
+    this.db.prepare("UPDATE analysis_batch_items SET unusable = 1 WHERE batch_id = ? AND custom_id = ?").run(batchId, customId);
+  }
+
+  unusableAnswers(identity: AnalysisIdentity): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS count FROM analysis_batch_items WHERE cache_key = ? AND unusable = 1")
+      .get(this.key(identity).key) as { count: number };
+    return row.count;
+  }
+
   finishBatch(batchId: string, counts: { succeeded: number; failed: number }): void {
     this.db.prepare(`
       UPDATE analysis_batches SET status = 'ended', succeeded = ?, failed = ?, updated_at = ? WHERE batch_id = ?
@@ -298,7 +317,7 @@ export class AnalysisStore {
       FROM analysis_batches b
       LEFT JOIN analysis_batch_items i ON i.batch_id = b.batch_id
       GROUP BY b.batch_id
-      ORDER BY b.created_at DESC
+      ORDER BY b.status = 'submitting' DESC, b.created_at DESC
       LIMIT 10
     `).all() as unknown as AnalysisBatchStatus[];
     return rows.map((row) => ({ ...row }));

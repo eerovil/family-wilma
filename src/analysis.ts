@@ -2,8 +2,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { AnalysisStore, type CalendarItem, type MessageAnalysis } from "./store.js";
 
+/** Part of every saved answer's key. Changing it pays for all messages again and mixes up unticked calendar items. */
 export const ANALYZER_VERSION = "family-wilma-v1-2026-09-14";
-export const SONNET_MODEL = "claude-sonnet-4-5-20250929";
+export const SONNET_MODEL = "claude-sonnet-5-6";
 
 const ANALYSIS_SCHEMA = {
   type: "object",
@@ -41,6 +42,13 @@ export const ANALYSIS_INSTRUCTIONS = [
   "Return JSON matching: {\"calendarItems\":[{\"title\":string,\"date\":\"YYYY-MM-DD\",\"time\":string|null,\"endDate\":\"YYYY-MM-DD\"|null,\"description\":string|null}],\"hasOtherContent\":boolean}.",
   "hasOtherContent is true whenever meaningful information would be lost if the parent saw only the calendar items. When uncertain, use true.",
   "Do not invent dates. Resolve relative dates using the message sent date where possible; otherwise omit that calendar item.",
+  "List what the child takes part in or must do: exams, trips, class events, changed school hours, days off, parents' evenings, and forms or gear to bring. When you cannot tell whether a school date concerns the child, list it.",
+  "Leave these out of calendarItems, and set hasOtherContent to true when you leave any out:",
+  "- open events and optional leisure the message only advertises: public concerts, youth centre hours, holiday camps, open sports sessions, new hobby groups. A concert or event the child's class goes to or performs in is listed.",
+  "- courses, lectures and surveys for parents, and their sign-up dates.",
+  "- sign-up, application and audition dates for something optional.",
+  "- hobby or music group timetables that cover several groups, when the message does not say which group is the child's.",
+  "- staff changes and absences, closures of a library or office, and tests or changes of public systems.",
 ];
 
 export interface AnalyzableMessage {
@@ -133,7 +141,8 @@ export function analysisIdentities(message: AnalyzableMessage) {
 function prompt(message: AnalyzableMessage) {
   return {
     model: SONNET_MODEL,
-    max_tokens: 1200,
+    // The model always thinks first, and the thinking counts towards this limit.
+    max_tokens: 16_000,
     system: ANALYSIS_INSTRUCTIONS.join("\n"),
     messages: [{
       role: "user" as const,
@@ -149,10 +158,16 @@ function prompt(message: AnalyzableMessage) {
   };
 }
 
+/** A refused, cut-off or off-schema answer still arrives as a success, so only a finished one is used. */
+export function assertFinished(stopReason: string | null): void {
+  if (stopReason !== "end_turn") throw new Error(`Analysis answer was not finished: ${stopReason}`);
+}
+
 export function batchAnalysisRequest(message: AnalyzableMessage): Anthropic.MessageCreateParamsNonStreaming {
   return {
     ...prompt(message),
     output_config: {
+      effort: "medium",
       format: { type: "json_schema", schema: ANALYSIS_SCHEMA },
     },
   };
@@ -185,8 +200,9 @@ export class MessageAnalyzer {
     if (!this.anthropic) throw new Error("Anthropic analysis is disabled");
     const response = await this.anthropic.messages.parse({
       ...prompt(message),
-      output_config: { format: ANALYSIS_OUTPUT_FORMAT },
+      output_config: { effort: "medium", format: ANALYSIS_OUTPUT_FORMAT },
     });
+    assertFinished(response.stop_reason);
     const analysis = parseAnalysis(response.parsed_output);
     this.store.put(cacheIdentity, analysis);
     return { analysis, cached: false };

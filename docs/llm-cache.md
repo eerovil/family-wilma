@@ -26,7 +26,10 @@ body clearly, thread replies probably, but `fetchedAt` must not, or nothing woul
 cache.
 
 **`analyzer_version`** — bumped by hand when the prompt or the output schema changes. Without
-it, improving the prompt would silently keep serving answers from the old one.
+it, improving the prompt keeps serving old answers for messages already read. That can be the
+right choice: a bump pays for the whole 30 days again, and unticked calendar items are remembered
+by their position in the old answer. The move to `claude-sonnet-5-6`, and the instructions that leave out
+optional events, left it unchanged for that reason: they apply to new messages only.
 
 Note what is *not* in the key: the child. A child-level key breaks the moment two students map
 to the same child, and the analysis does not depend on who the message is about. See

@@ -4,17 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
-import { analysisIdentity, MessageAnalyzer, normaliseTime } from "./analysis.js";
+import { ANALYSIS_INSTRUCTIONS, analysisIdentity, MessageAnalyzer, normaliseTime } from "./analysis.js";
 import { AnalysisStore } from "./store.js";
 
 test("message analysis requests and consumes schema-constrained JSON", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "family-wilma-analysis-"));
   let requestedFormat: unknown;
+  let stopReason = "end_turn";
   const anthropic = {
     messages: {
       parse: async (params: { output_config?: { format?: unknown } }) => {
         requestedFormat = params.output_config?.format;
         return {
+          stop_reason: stopReason,
           parsed_output: {
             calendarItems: [{
               title: "Parent evening",
@@ -32,7 +34,7 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
 
   try {
     const analyzer = new MessageAnalyzer("test", new AnalysisStore(dataDir), anthropic);
-    const result = await analyzer.analyze({
+    const input = {
       accountId: "school",
       studentNumber: "101",
       child: "Child",
@@ -41,7 +43,8 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
       sender: "Teacher",
       sentAt: new Date("2026-09-15T08:00:00Z"),
       content: "Content",
-    });
+    };
+    const result = await analyzer.analyze(input);
 
     assert.deepEqual(result.analysis, {
       calendarItems: [{
@@ -54,6 +57,10 @@ test("message analysis requests and consumes schema-constrained JSON", async () 
       hasOtherContent: true,
     });
     assert.equal((requestedFormat as { type?: string })?.type, "json_schema");
+
+    stopReason = "schema_enforcement_failed";
+    await assert.rejects(analyzer.analyze({ ...input, messageId: 2 }), /not finished/);
+    assert.equal(analyzer.cached({ ...input, messageId: 2 }), null);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -92,3 +99,12 @@ test("free-text times become HH:MM or an all-day item", () => {
   assert.equal(normaliseTime(null), null);
 });
 
+
+test("reading instructions leave out optional kinds but keep the message visible", () => {
+  const text = ANALYSIS_INSTRUCTIONS.join("\n");
+  assert.match(text, /Leave these out of calendarItems, and set hasOtherContent to true when you leave any out/);
+  for (const kind of ["open events", "surveys for parents", "sign-up", "several groups", "staff changes"]) {
+    assert.ok(text.includes(kind), kind);
+  }
+  assert.match(text, /When you cannot tell whether a school date concerns the child, list it/);
+});

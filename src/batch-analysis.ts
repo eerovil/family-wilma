@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { randomUUID } from "node:crypto";
-import { analysisIdentities, analysisIdentity, batchAnalysisRequest, MessageAnalyzer, parseAnalysis } from "./analysis.js";
+import { analysisIdentities, analysisIdentity, assertFinished, batchAnalysisRequest, MessageAnalyzer, parseAnalysis } from "./analysis.js";
 import { AnalysisStore, type AnalysisBatchStatus } from "./store.js";
 import type { FetchedMessage } from "./wilma.js";
 
@@ -47,8 +47,9 @@ export class AnalysisBatchService implements AnalysisBatchAdapter {
       try {
         batch = await this.anthropic.messages.batches.create({ requests }, { maxRetries: 0 });
       } catch (error) {
+        // A 4xx or 529 (overloaded) was turned away unpaid, so the messages may be sent again.
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 0;
-        if (status >= 400 && status < 500 && ![408, 409, 429].includes(status)) {
+        if (status >= 400 && status < 500 && ![408, 409].includes(status) || status === 529) {
           this.store.finishBatch(submissionId, { succeeded: 0, failed: selected.length });
         }
         throw error;
@@ -70,33 +71,42 @@ export class AnalysisBatchService implements AnalysisBatchAdapter {
     return this.store.batchStatuses();
   }
 
+  /** One batch that cannot be fetched must not keep the others' answers waiting. */
   private async refreshPending(): Promise<void> {
+    const failures: unknown[] = [];
     for (const { batchId, providerBatchId } of this.store.pendingBatches()) {
-      const batch = await this.anthropic.messages.batches.retrieve(providerBatchId);
-      const providerFailed = batch.request_counts.errored + batch.request_counts.canceled + batch.request_counts.expired;
-      this.store.updateBatch(batchId, { succeeded: batch.request_counts.succeeded, failed: providerFailed });
-      if (batch.processing_status !== "ended") continue;
-
-      let imported = 0;
-      let parseFailures = 0;
-      const results = await this.anthropic.messages.batches.results(providerBatchId);
-      for await (const result of results) {
-        if (result.result.type !== "succeeded") continue;
-        try {
-          const text = result.result.message.content
-            .filter((block): block is Anthropic.TextBlock => block.type === "text")
-            .map((block) => block.text)
-            .join("");
-          this.store.putBatchResult(batchId, result.custom_id, parseAnalysis(JSON.parse(text)));
-          imported += 1;
-        } catch {
-          parseFailures += 1;
-        }
-      }
-      this.store.finishBatch(batchId, {
-        succeeded: imported,
-        failed: providerFailed + parseFailures + Math.max(0, batch.request_counts.succeeded - imported - parseFailures),
-      });
+      await this.refreshBatch(batchId, providerBatchId).catch((error: unknown) => { failures.push(error); });
     }
+    if (failures.length) throw failures[0];
+  }
+
+  private async refreshBatch(batchId: string, providerBatchId: string): Promise<void> {
+    const batch = await this.anthropic.messages.batches.retrieve(providerBatchId);
+    const providerFailed = batch.request_counts.errored + batch.request_counts.canceled + batch.request_counts.expired;
+    this.store.updateBatch(batchId, { succeeded: batch.request_counts.succeeded, failed: providerFailed });
+    if (batch.processing_status !== "ended") return;
+
+    let imported = 0;
+    let parseFailures = 0;
+    const results = await this.anthropic.messages.batches.results(providerBatchId);
+    for await (const result of results) {
+      if (result.result.type !== "succeeded") continue;
+      try {
+        assertFinished(result.result.message.stop_reason);
+        const text = result.result.message.content
+          .filter((block): block is Anthropic.TextBlock => block.type === "text")
+          .map((block) => block.text)
+          .join("");
+        this.store.putBatchResult(batchId, result.custom_id, parseAnalysis(JSON.parse(text)));
+        imported += 1;
+      } catch {
+        parseFailures += 1;
+        this.store.markUnusable(batchId, result.custom_id);
+      }
+    }
+    this.store.finishBatch(batchId, {
+      succeeded: imported,
+      failed: providerFailed + parseFailures + Math.max(0, batch.request_counts.succeeded - imported - parseFailures),
+    });
   }
 }
