@@ -186,6 +186,25 @@ test("a failed analysis is remembered but the calendar still syncs", async () =>
   }
 });
 
+test("the tidy-up runs between reading and sync, and its failure stops nothing", async () => {
+  const steps: string[] = [];
+  const reported: unknown[] = [];
+  const job = new AnalyzeSyncJob({
+    submit: async () => { steps.push("read"); },
+    refresh: async () => {},
+    pending: () => false,
+    unread: () => false,
+    tidy: async () => { steps.push("tidy"); throw new Error("Anthropic down"); },
+    sync: async () => { steps.push("sync"); return result; },
+    reportError: (error) => reported.push(error),
+  });
+  job.start([message]);
+  await job.wait();
+  assert.deepEqual(steps, ["read", "tidy", "sync"]);
+  assert.equal(job.snapshot().state, "success");
+  assert.equal(reported.length, 1);
+});
+
 test("the timer starts the job without waiting, sends only what it may, and reports a login code", async () => {
   const mfa = new Error("MFA");
   const submitted: number[][] = [];

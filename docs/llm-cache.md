@@ -3,7 +3,9 @@
 Every Wilma message gets read once by Claude Sonnet. The result is kept so that opening the page
 again, or syncing the calendar again, costs nothing.
 
-This cache is the only thing this app persists. Everything else is re-fetched from Wilma.
+The calendar tidy-up keeps its own decisions per calendar entry (`calendar_entries`) and hand-made
+ticks and unticks (`kept_calendar_sources`, `dropped_calendar_sources`) in the same SQLite file. They
+are not part of this cache: changing the tidy-up's prompt never reads a message again.
 
 ## The key
 

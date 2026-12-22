@@ -645,6 +645,28 @@ const emptyPlan = {
   lessonWindow: { start: "2026-09-14", end: "2027-03-15", deleteFrom: "2026-09-15" },
 };
 
+test("the coming shared events read back as the items that made them", async () => {
+  const items: SourceCalendarItem[] = [
+    { sourceId: "wilma-message:a:1:1:0", title: "Child: Trip", date: "2026-12-10", time: "09:00", endTime: "10:30", endDate: null, description: "Message" },
+    { sourceId: "wilma-message:a:1:1:1", title: "Child: Holiday", date: "2026-12-21", time: null, endTime: null, endDate: "2027-01-06", description: null },
+    { sourceId: "wilma-message:a:1:1:2", title: "Child: Day off", date: "2026-12-07", time: null, endTime: null, endDate: null, description: null },
+  ];
+  const asked: string[] = [];
+  const { calendar, dataDir } = connectedService({ events: { list: async ({ calendarId, timeMin }: { calendarId: string; timeMin: string }) => {
+    asked.push(`${calendarId} ${timeMin}`);
+    const make = (calendar as unknown as { eventFor(item: SourceCalendarItem): object }).eventFor.bind(calendar);
+    return { data: { items: items.map((item, index) => ({ id: `event-${index}`, ...make(item) })) } };
+  } } });
+  try {
+    assert.deepEqual(await calendar.comingEvents("2026-12-01"), []);
+    writeFileSync(join(dataDir, "google-calendar-map.json"), JSON.stringify({ shared: "shared-id", lessons: {} }));
+    assert.deepEqual(await calendar.comingEvents("2026-12-01"), items);
+    assert.deepEqual(asked, ["shared-id 2026-12-01T00:00:00Z"]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("an uncertain calendar creation adopts the calendar Google did create", async () => {
   let attempts = 0;
   let listed = 0;

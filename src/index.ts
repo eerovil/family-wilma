@@ -9,7 +9,7 @@ import { ManualAnalysisAdapter } from "./manual-analysis.js";
 import { calendarSyncErrorCategory, GoogleCalendarService } from "./google.js";
 import { UnauthorizedGoogleAccountError } from "./google.js";
 import { clearOAuthStateCookie, clearSessionCookie, oauthStateCookie, oauthStateToken, safeReturnPath, sessionCookie, sessionToken, SessionStore } from "./auth.js";
-import { MESSAGE_CARD_CSS, renderMessageCard, renderMessageFilters } from "./message-view.js";
+import { MESSAGE_CARD_CSS, renderCalendarChoice, renderMessageCard, renderMessageFilters } from "./message-view.js";
 import { AnalysisStore } from "./store.js";
 import { MfaCodeRequiredError, WilmaService, type FetchedMessage } from "./wilma.js";
 import { MessageLoadJob, type MessageLoadSnapshot } from "./message-load.js";
@@ -20,6 +20,7 @@ import { HomeworkCacheStore, homeworkCacheIdentity, wilmaCacheIdentity } from ".
 import { HomeworkRefreshJob, type HomeworkRefreshSnapshot } from "./homework-refresh.js";
 import { MessageCacheStore } from "./message-cache.js";
 import { groupMessages, type GroupedMessage } from "./message-group.js";
+import { CalendarTidy, tidyView } from "./calendar-tidy.js";
 import { canonicalMessageSourcePrefix, messageCalendarProjection, type AnalyzedMessage } from "./message-calendar.js";
 import { pollHead } from "./live-refresh.js";
 import { installWilmaRequestLimits, wilmaRequestCount } from "./wilma-http.js";
@@ -109,6 +110,15 @@ const messageLoad = new MessageLoadJob({
   mfaAccountId: (error) => error instanceof MfaCodeRequiredError ? error.accountId : null,
   reportError: (error) => reportError(error, { operation: "message.load" }),
 });
+const calendarTidy = new CalendarTidy({
+  store,
+  anthropic,
+  projection: () => messageCalendarProjection(cachedMessages(groupMessages(messageLoad.snapshot().messages))),
+  exams: () => homeworkRefresh.snapshot().exams,
+  calendarEvents: (today) => calendar.comingEvents(today),
+  today: () => helsinkiDate(new Date()),
+  log: (line) => console.log(line),
+});
 const analyzeSync = new AnalyzeSyncJob({
   submit: (messages) => batches.submit(messages),
   refresh: () => batches.refresh(),
@@ -116,16 +126,18 @@ const analyzeSync = new AnalyzeSyncJob({
   unread: (message) => !analyzer.cached(message) && !analysisIdentities(message).some((identity) => store.hasPending(identity)),
   waitForWilmaTurn: () => waitWhile(() => calendarSyncMustWait(wilmaJobStates())),
   log: (line) => console.log(line),
+  tidy: () => calendarTidy.run(),
   sync: async () => {
     const messages = await messagesForCalendarSync();
     saveTodos(groupMessages(messages));
     const bundle = await timed("calendar sync", () => wilma.fetchAll({ includeLessons: true, includeMessages: false }));
     if (!bundle.lessonWindow) throw new Error("Lesson window was not returned");
     const messageProjection = messageCalendarProjection(cachedMessages(groupMessages(messages)));
+    const tidy = tidyView(store, helsinkiDate(new Date()));
     return await calendar.sync({
-      sharedItems: [...bundle.structuredCalendarItems, ...messageProjection.items],
+      sharedItems: [...bundle.structuredCalendarItems, ...tidy.project(messageProjection.items, messageProjection.supersededSourcePrefixes)],
       sharedSupersededSourcePrefixes: messageProjection.supersededSourcePrefixes,
-      droppedSourceIds: store.droppedCalendarSources(),
+      droppedSourceIds: [...store.droppedCalendarSources(), ...tidy.hidden.keys()],
       lessonCalendars: bundle.lessonCalendars,
       lessonWindow: bundle.lessonWindow,
     });
@@ -445,12 +457,29 @@ function busyPage(message: string): string {
 
 function messageCards(messages: GroupedMessage[]): string {
   const droppedSourceIds = new Set(store.droppedCalendarSources());
+  const { hidden } = tidyView(store, helsinkiDate(new Date()));
   return messages.map((message) => renderMessageCard({
     message,
     analysis: analyzer.cached(message),
     pending: analysisIdentities(message).some((identity) => store.hasPending(identity, ["in_progress"])),
     droppedSourceIds,
+    hidden,
   })).join("");
+}
+
+/** Entries the tidy-up left out whose message is no longer on the page, so they can still be put back. */
+function tidiedWithoutMessage(messages: GroupedMessage[]): string {
+  const prefixes = messages.map(canonicalMessageSourcePrefix);
+  const dropped = new Set(store.droppedCalendarSources());
+  const { hidden, touched } = tidyView(store, helsinkiDate(new Date()));
+  const rows = store.calendarTidyEnabled() ? touched.filter((row) => !prefixes.some((prefix) => row.sourceId.startsWith(prefix))) : [];
+  return rows.length ? `<details class="card"><summary><strong>Vanhojen viestien siivotut merkinnät (${rows.length})</strong></summary><p class="muted">Rasti palauttaa merkinnän kalenteriin seuraavassa synkronoinnissa.</p>${rows.map((row) => renderCalendarChoice({
+    sourceId: row.sourceId,
+    label: `${row.item.date}${row.item.time ? ` ${row.item.time}` : ""} — ${row.children.join(" & ")}: ${row.item.title}`,
+    dropped: dropped.has(row.sourceId) || hidden.has(row.sourceId),
+    reason: hidden.get(row.sourceId),
+    returnTo: "/messages",
+  })).join("")}</details>` : "";
 }
 
 function batchStatus(): { html: string; active: boolean } {
@@ -502,7 +531,7 @@ function messagesPage(load: MessageLoadSnapshot, sync: AnalyzeSyncSnapshot, emai
   const filters = renderMessageFilters(groupedMessages);
   const cards = messageCards(groupedMessages) || '<p class="muted">Ei viestejä.</p>';
   return layout("Viimeiset 30 päivää", `<p><a class="toplink" href="/">← Etusivulle</a></p><h1>Viimeiset 30 päivää</h1>
-  <div data-live="status"><form method="post" action="/messages/refresh">${refreshButton}</form>${loadStatus}${syncState.html}${batchesState.html}${analyzeButton}${calendarReconnect(email, "/messages")}</div>${filters}${cards}<script defer src="/message-status.js"></script><script defer src="/message-filters.js"></script><script defer src="/live-refresh.js"></script>`,
+  <div data-live="status"><form method="post" action="/messages/refresh">${refreshButton}</form>${loadStatus}${syncState.html}${batchesState.html}${analyzeButton}${calendarReconnect(email, "/messages")}</div>${tidiedWithoutMessage(groupedMessages)}${filters}${cards}<script defer src="/message-status.js"></script><script defer src="/message-filters.js"></script><script defer src="/live-refresh.js"></script>`,
   active || batchesState.active ? pollHead(5, "/messages") : "");
 }
 
@@ -529,7 +558,8 @@ function setupPage(email: string): string {
     : email === config.googleAllowedEmail
       ? "Google Calendaria ei ole yhdistetty."
       : "Kalenterin omistajan pitää yhdistää Google Calendar.";
-  return layout("Asetukset", `<p><a class="toplink" href="/">← Etusivulle</a></p><h1>Asetukset</h1><h2>Wilma-tilit</h2>${accounts || '<p class="error">WILMA_ACCOUNTS_JSON ei sisällä tilejä.</p>'}<h2>Google</h2><p>${calendarStatus}</p>${calendarReconnect(email, "/setup")}<p class="muted">Kirjautunut: ${escapeHtml(email)}</p><form method="post" action="/logout"><button class="secondary" type="submit">Kirjaudu ulos</button></form>`);
+  const tidy = store.calendarTidyEnabled();
+  return layout("Asetukset", `<p><a class="toplink" href="/">← Etusivulle</a></p><h1>Asetukset</h1><h2>Wilma-tilit</h2>${accounts || '<p class="error">WILMA_ACCOUNTS_JSON ei sisällä tilejä.</p>'}<h2>Google</h2><p>${calendarStatus}</p>${calendarReconnect(email, "/setup")}<h2>Kalenterin siivous</h2><p>${tidy ? "Päällä: toistot, turhat merkinnät ja ensi lukuvuosi jätetään pois kalenterista. Syy näkyy viestisivulla." : "Pois päältä: kaikki viesteistä luetut merkinnät menevät kalenteriin."} Muutos näkyy kalenterissa seuraavan synkronoinnin jälkeen.</p><form method="post" action="/setup/calendar-tidy"><input type="hidden" name="enabled" value="${tidy ? "0" : "1"}"><button class="secondary" type="submit">${tidy ? "Kytke pois" : "Kytke päälle"}</button></form><p class="muted">Kirjautunut: ${escapeHtml(email)}</p><form method="post" action="/logout"><button class="secondary" type="submit">Kirjaudu ulos</button></form>`);
 }
 
 async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
@@ -660,6 +690,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return;
       }
       return redirect(res, safeReturnPath(form.get("returnTo")));
+    }
+    if (req.method === "POST" && url.pathname === "/setup/calendar-tidy") {
+      store.setCalendarTidyEnabled((await readForm(req)).get("enabled") === "1");
+      return redirect(res, "/setup");
     }
     if (req.method === "POST" && url.pathname === "/todos/done") {
       const form = await readForm(req);

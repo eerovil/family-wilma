@@ -144,17 +144,21 @@ test("every calendar line is a checkbox naming the source id sync writes", () =>
       calendarItems: [
         { date: "2026-09-22", time: "09:00", title: "Retki", endDate: null, description: null },
         { date: "2026-09-23", time: null, title: "Väärä arvaus", endDate: null, description: null },
+        { date: "2026-09-22", time: null, title: "Retkipäivä", endDate: null, description: null },
       ],
       hasOtherContent: false,
     } as unknown as Parameters<typeof renderMessageCard>[0]["analysis"],
     pending: false,
     droppedSourceIds: new Set(["wilma-message-group:abc:1"]),
+    hidden: new Map([["wilma-message-group:abc:2", "Sama kuin: <Retki>"]]),
   });
 
   assert.match(html, /name="sourceId" value="wilma-message-group:abc:0"/);
   assert.match(html, /name="sourceId" value="wilma-message-group:abc:1"/);
-  // The kept item is checked; the dropped one is not, and reads as struck through.
+  // The kept item is checked; the dropped and the tidied one are not, and read as struck through.
   assert.equal(html.match(/checked/g)?.length, 1);
+  assert.equal(html.match(/class="muted dropped"/g)?.length, 2);
+  assert.match(html, /choice-reason">Sama kuin: &lt;Retki&gt;</);
   assert.match(html, /class="muted dropped"/);
   assert.match(html, /name="returnTo" value="\/messages"/);
 });

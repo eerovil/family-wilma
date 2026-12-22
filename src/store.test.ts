@@ -94,6 +94,26 @@ test("dropped calendar sources are remembered and can be checked back", () => {
   }
 });
 
+test("a box ticked by hand is remembered apart from one never touched", () => {
+  const dir = mkdtempSync(join(tmpdir(), "family-wilma-keep-"));
+  try {
+    const store = new AnalysisStore(dir);
+    const identity = { accountId: "school", studentNumber: "1", messageId: 5, content: "Text", analyzerVersion: "v" };
+    store.put(identity, { calendarItems: [{ title: "Kurssi", date: "2026-10-02", time: null, endDate: null, description: null }], hasOtherContent: false });
+    assert.deepEqual(store.keptCalendarSources(), []);
+    store.setCalendarSourceDropped("wilma-message:school:1:5:0", true);
+    store.setCalendarSourceDropped("wilma-message:gone:1:5:0", true);
+    assert.deepEqual(store.removedCalendarTitles(10), ["Kurssi"]);
+    store.setCalendarSourceDropped("wilma-message:school:1:5:0", false);
+    assert.deepEqual(new AnalysisStore(dir).keptCalendarSources(), ["wilma-message:school:1:5:0"]);
+    assert.deepEqual(store.removedCalendarTitles(10), []);
+    store.setCalendarSourceDropped("wilma-message:school:1:5:0", true);
+    assert.deepEqual(store.keptCalendarSources(), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the last calendar sync survives reopening the database", () => {
   const dir = mkdtempSync(join(tmpdir(), "family-wilma-"));
   try {

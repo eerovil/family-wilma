@@ -125,6 +125,7 @@ test("health stays public while application pages require Google sign-in", async
       ["POST", "/mfa"],
       ["POST", "/logout"],
       ["POST", "/todos/done"],
+      ["POST", "/setup/calendar-tidy"],
     ] as const) {
       const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, redirect: "manual" });
       assert.equal(response.status, 303, `${method} ${path}`);
@@ -241,6 +242,28 @@ test("health stays public while application pages require Google sign-in", async
     })).text();
     assert.match(setupHtml, /href="\/oauth\/google\/calendar\/start\?returnTo=%2Fsetup">Yhdistä Google Calendar<\/a>/);
     assert.match(afterFailedSync, /data-last-calendar-sync="error">Viimeisin synkronointi .* epäonnistui\. Google Calendarin kirjautuminen on vanhentunut/);
+    // An entry whose message is gone can still be put back from its own folded list, until the tidy-up is switched off.
+    const tidied = new AnalysisStore(dataDir);
+    const nextYear = `${new Date().getFullYear() + 2}-08-11`;
+    tidied.saveCalendarEntries([{
+      sourceId: "wilma-message-group:gone:0", children: ["Test child"], held: true,
+      item: { sourceId: "wilma-message-group:gone:0", title: "Koulu alkaa", date: nextYear, time: null, endDate: null, description: null },
+    }]);
+    const page = async (path: string) => await (await fetch(`http://127.0.0.1:${port}${path}`, { headers: { cookie: `family_wilma_session=${token}` } })).text();
+    const tidiedList = await page("/messages");
+    assert.match(tidiedList, /Vanhojen viestien siivotut merkinnät \(1\)/);
+    assert.match(tidiedList, /value="wilma-message-group:gone:0"/);
+    assert.match(tidiedList, /Tulee kalenteriin kesäkuussa/);
+    assert.match(await page("/setup"), /Kytke pois/);
+    const switchedOff = await fetch(`http://127.0.0.1:${port}/setup/calendar-tidy`, {
+      method: "POST",
+      headers: { cookie: `family_wilma_session=${token}`, "content-type": "application/x-www-form-urlencoded" },
+      body: "enabled=0",
+      redirect: "manual",
+    });
+    assert.equal(switchedOff.status, 303);
+    assert.match(await page("/setup"), /Kytke päälle/);
+    assert.doesNotMatch(await page("/messages"), /siivotut merkinnät/);
     const syncOnly = await fetch(`http://127.0.0.1:${port}/messages/analyze`, {
       method: "POST",
       headers: { cookie: `family_wilma_session=${token}` },
@@ -280,6 +303,8 @@ test("the timer reads a new message without a button, and the page tells when re
   new MessageCacheStore(dataDir, wilmaCacheIdentity([account])).put({ messages: [seeded], structuredCalendarItems: [] }, "2026-01-01T00:00:00.000Z");
   const store = new AnalysisStore(dataDir);
   const sent: Array<{ requests: Array<{ params: { model: string } }> }> = [];
+  const tidied: string[] = [];
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Helsinki" }).format(new Date());
   const ai = createHttpServer((req, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => { body += chunk.toString(); });
@@ -288,11 +313,12 @@ test("the timer reads a new message without a button, and the page tells when re
         id: "batch-1", type: "message_batch", processing_status: "ended", results_url: `http://127.0.0.1:${aiPort}/results`,
         request_counts: { succeeded: 1, errored: 0, canceled: 0, expired: 0, processing: 0 },
       };
-      if (req.method === "POST") sent.push(JSON.parse(body) as (typeof sent)[number]);
+      if (req.method === "POST" && !req.url?.includes("batches")) tidied.push(body);
+      else if (req.method === "POST") sent.push(JSON.parse(body) as (typeof sent)[number]);
       const results = req.url?.includes("results");
       res.writeHead(200, { "content-type": results ? "application/x-jsonl" : "application/json" });
       res.end(results
-        ? `${JSON.stringify({ custom_id: "message_0", result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: '{"calendarItems":[{"title":"Trip","date":"2027-05-20","time":null,"endDate":null,"description":null}],"hasOtherContent":false,"summary":"Trip in May.","todos":[{"title":"Return the slip","deadline":null}]}' }] } } })}\n`
+        ? `${JSON.stringify({ custom_id: "message_0", result: { type: "succeeded", message: { stop_reason: "end_turn", content: [{ type: "text", text: '{"calendarItems":[{"title":"Trip","date":"TODAY","time":null,"endDate":null,"description":null}],"hasOtherContent":false,"summary":"Trip in May.","todos":[{"title":"Return the slip","deadline":null}]}'.replace("TODAY", today) }] } } })}\n`
         : JSON.stringify(batch));
     });
   });
@@ -322,6 +348,9 @@ test("the timer reads a new message without a button, and the page tells when re
     // The outcome is saved just after that log line.
     for (let tries = 0; !store.lastCalendarSync() && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(sent.length, 1);
+    // What was just read is compared with the other coming entries once; an unusable answer does not stop the sync.
+    assert.equal(tidied.length, 1);
+    assert.match(tidied[0]!, /Trip/);
     assert.equal(sent[0]?.requests.length, 1);
     assert.equal(sent[0]?.requests[0]?.params.model, "claude-sonnet-5-6");
     assert.equal(store.get(analysisIdentity(groupMessages([seeded])[0]!))?.calendarItems[0]?.title, "Trip");

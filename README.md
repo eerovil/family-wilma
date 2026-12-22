@@ -326,6 +326,16 @@ from the message view's button. Dropping is by source id, so it survives re-anal
 refetch of the same exam. Lessons have no checkbox: they are reconciled against Wilma on every
 sync, which would overwrite a drop.
 
+Before each sync a second Sonnet call tidies the coming message entries together: repeats become one
+entry for all the children concerned, and entries like the ones unticked earlier, or ones Sonnet is
+unsure of, are left out. Entries of the next school year wait until June. Whatever is left out stays
+on the message view unticked, with the reason, and one tick adds it; entries whose message is
+no longer listed are under **Vanhojen viestien siivotut merkinnät**. A tick or untick made by hand always wins
+and is never changed. The call is made only when there are new or changed entries, and past entries
+are left alone. If it fails, new entries go to the calendar as they are. After three paid answers
+that could not be used, it waits for the next new entry. **Asetukset** has a switch: turned off, the next sync puts back everything but
+the entries unticked by hand. With `ANALYSIS_MODE=manual` only the next school year is held back.
+
 Calendar sync runs as an in-process background job. The start request returns immediately, the
 message view refreshes while the job is running, and closing the browser does not cancel it. The
 last finished run is saved in SQLite and shown on the message view until the next one, also after

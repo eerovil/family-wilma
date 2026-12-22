@@ -35,7 +35,9 @@ refresh, and analyze-then-calendar-sync are coalesced in-process background jobs
 promptly. Their active state is intentionally not durable; only data that must survive restart is.
 An in-process timer also runs the message and homework refreshes every `BACKGROUND_REFRESH_HOURS`,
 one after another, and then starts the analyze-then-calendar-sync job without waiting for it, since
-a batch can take up to 24 hours. A failed analysis never stops the calendar sync.
+a batch can take up to 24 hours. A failed analysis never stops the calendar sync. Between the two,
+`src/calendar-tidy.ts` compares all coming message entries in one Sonnet call. It never writes to Google:
+it saves its decisions in SQLite, and the page and the sync both read them through `tidyView`.
 
 **Self-hosted via Docker Compose.** One service, one mounted volume for the SQLite file. The
 target is a VPS or a home server, not a managed platform.

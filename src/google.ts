@@ -147,7 +147,29 @@ export class GoogleCalendarService {
     }
   }
 
-  private async syncConnected(plan: CalendarSyncPlan): Promise<CalendarSyncResult> {
+  /** What the shared calendar already holds from the given day on. Empty before the first sync. */
+  async comingEvents(today: string): Promise<SourceCalendarItem[]> {
+    const calendarId = this.loadCalendarMap().shared;
+    if (!calendarId) return [];
+    const events = await this.managedEvents(this.connect(), calendarId, { start: today, end: "2100-01-01", deleteFrom: today });
+    return events.flatMap((event) => {
+      const sourceId = event.extendedProperties?.private?.familyWilmaSourceId;
+      const date = eventLocalDate(event);
+      if (!sourceId || !date || !event.summary) return [];
+      const lastDay = event.start?.date && event.end?.date ? dayAfter(event.end.date, -1) : date;
+      return [{
+        sourceId,
+        title: event.summary,
+        date,
+        time: localHelsinkiDateTime(event.start?.dateTime)?.slice(11, 16) ?? null,
+        endTime: localHelsinkiDateTime(event.end?.dateTime)?.slice(11, 16) ?? null,
+        endDate: lastDay > date ? lastDay : null,
+        description: event.description ?? null,
+      }];
+    });
+  }
+
+  private connect(): CalendarApi {
     const token = this.loadToken();
     if (!token || !this.isConnected()) throw new CalendarSyncError("google_not_connected", new Error("Google Calendar is not connected"));
     const auth = this.oauth();
@@ -156,7 +178,11 @@ export class GoogleCalendarService {
       const merged = { ...token, ...tokens };
       writeFileSync(this.tokenPath, JSON.stringify(merged, null, 2), { mode: 0o600 });
     });
-    const calendar = this.api(auth);
+    return this.api(auth);
+  }
+
+  private async syncConnected(plan: CalendarSyncPlan): Promise<CalendarSyncResult> {
+    const calendar = this.connect();
     const ids = await this.ensureCalendars(calendar, plan.lessonCalendars.map((entry) => entry.child));
     const mapping = this.loadCalendarMap();
     mapping.sharedWith = await this.ensureCalendarSharing(
@@ -649,9 +675,9 @@ function localHelsinkiDateTime(value: string | null | undefined): string | null 
   return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}:${part("second")}`;
 }
 
-function dayAfter(date: string): string {
+function dayAfter(date: string, days = 1): string {
   const value = new Date(`${date}T00:00:00Z`);
-  value.setUTCDate(value.getUTCDate() + 1);
+  value.setUTCDate(value.getUTCDate() + days);
   return value.toISOString().slice(0, 10);
 }
 

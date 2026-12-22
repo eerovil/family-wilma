@@ -25,6 +25,8 @@ interface AnalyzeSyncDependencies {
   pending(message: FetchedMessage): boolean;
   /** The message has no saved answer and may be sent again. */
   unread(message: FetchedMessage): boolean;
+  /** Leaves repeats and useless entries out before the sync. Its failure changes nothing and never stops the sync. */
+  tidy?(): Promise<void>;
   sync(): Promise<CalendarSyncResult>;
   /** Resolves when no other job is reading Wilma; the batch itself never touches Wilma. */
   waitForWilmaTurn?(): Promise<void>;
@@ -125,6 +127,11 @@ export class AnalyzeSyncJob {
     const held = this.heldAnalysisFailure;
     this.heldAnalysisFailure = false;
     const analysisFailed = messages.length > 0 ? !await this.analyze(messages) : held;
+    // Before the Wilma turn: an AI answer can take minutes, and other jobs need not wait for it.
+    await this.dependencies.tidy?.().catch((error: unknown) => {
+      this.dependencies.reportError?.(error);
+      this.dependencies.log?.("calendar tidy failed; new entries are shown untidied");
+    });
     try {
       await this.dependencies.waitForWilmaTurn?.();
       this.status = { ...this.status, state: "syncing" };
