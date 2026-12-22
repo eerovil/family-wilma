@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { SourceCalendarItem } from "./wilma.js";
 
 export interface CalendarItem {
   title: string;
@@ -36,6 +37,23 @@ export interface SavedTodo extends TodoItem {
   doneAt: string | null;
   /** When it was first saved. Null for those saved before this was kept: they are never new. */
   createdAt: string | null;
+}
+
+/** A coming message entry as the tidy-up saw it. The copy lets it return after its message has left the 30-day list. */
+export interface CalendarEntry {
+  sourceId: string;
+  /** Its title has no children's names; they are kept apart so that repeats can be merged. */
+  item: SourceCalendarItem;
+  children: string[];
+  /** Was left out at some point: for the next school year, as a repeat or as unwanted. */
+  held: boolean;
+  decided: boolean;
+  /** The entry this one repeats. */
+  sameAs: string | null;
+  /** Why it was left out, in Finnish. */
+  reason: string | null;
+  /** Paid answers that could not be used while this was undecided. */
+  tries: number;
 }
 
 export interface AnalysisIdentity {
@@ -129,6 +147,24 @@ export class AnalysisStore {
         source_id TEXT PRIMARY KEY,
         dropped_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS kept_calendar_sources (
+        source_id TEXT PRIMARY KEY,
+        kept_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS calendar_entries (
+        source_id TEXT PRIMARY KEY,
+        item_json TEXT NOT NULL,
+        children_json TEXT NOT NULL,
+        held INTEGER NOT NULL DEFAULT 0,
+        decided INTEGER NOT NULL DEFAULT 0,
+        same_as TEXT,
+        reason TEXT,
+        tries INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS settings (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS todos (
         todo_id TEXT PRIMARY KEY,
         message_key TEXT NOT NULL,
@@ -171,15 +207,120 @@ export class AnalysisStore {
       .map((row) => row.source_id);
   }
 
+  /** Sources ticked by hand. The tidy-up never hides these. */
+  keptCalendarSources(): string[] {
+    return (this.db.prepare("SELECT source_id FROM kept_calendar_sources").all() as unknown as Array<{ source_id: string }>)
+      .map((row) => row.source_id);
+  }
+
   setCalendarSourceDropped(sourceId: string, dropped: boolean, now = new Date()): void {
     if (!sourceId.trim()) throw new Error("Calendar source id cannot be empty");
-    if (dropped) {
-      this.db.prepare(`
-        INSERT INTO dropped_calendar_sources (source_id, dropped_at) VALUES (?, ?)
-        ON CONFLICT(source_id) DO NOTHING
-      `).run(sourceId, now.toISOString());
-    } else {
-      this.db.prepare("DELETE FROM dropped_calendar_sources WHERE source_id = ?").run(sourceId);
+    const [to, from, column] = dropped
+      ? ["dropped_calendar_sources", "kept_calendar_sources", "dropped_at"]
+      : ["kept_calendar_sources", "dropped_calendar_sources", "kept_at"];
+    this.transaction(() => {
+      this.db.prepare(`DELETE FROM ${from} WHERE source_id = ?`).run(sourceId);
+      this.db.prepare(`INSERT INTO ${to} (source_id, ${column}) VALUES (?, ?) ON CONFLICT(source_id) DO NOTHING`)
+        .run(sourceId, now.toISOString());
+    });
+  }
+
+  /** Titles of message entries unticked by hand, newest first, so the tidy-up can learn from them. */
+  removedCalendarTitles(limit: number): string[] {
+    const rows = this.db.prepare("SELECT source_id FROM dropped_calendar_sources ORDER BY dropped_at DESC, source_id").all() as unknown as Array<{ source_id: string }>;
+    const saved = this.db.prepare(`
+      SELECT json_extract(analysis_json, ?) AS title FROM message_analysis
+      WHERE account_id = ? AND student_number = ? AND message_id = ? ORDER BY created_at DESC LIMIT 1
+    `);
+    const titles = rows.flatMap(({ source_id }) => {
+      const group = /^wilma-message-group:([^:]+):(\d+)$/.exec(source_id);
+      const single = /^wilma-(message|notice):(.+):([^:]+):(\d+):(\d+)$/.exec(source_id);
+      const row = group
+        ? saved.get(`$.calendarItems[${group[2]}].title`, "logical-message", group[1]!, 0)
+        : single
+          ? saved.get(`$.calendarItems[${single[5]}].title`, `${single[2]}${single[1] === "notice" ? ":notice" : ""}`, single[3]!, Number(single[4]))
+          : undefined;
+      const title = (row as { title: string | null } | undefined)?.title;
+      return title ? [title] : [];
+    });
+    return [...new Set(titles)].slice(0, limit);
+  }
+
+  calendarEntries(): CalendarEntry[] {
+    const rows = this.db.prepare(`
+      SELECT source_id AS sourceId, item_json AS item, children_json AS children, held, decided, same_as AS sameAs, reason, tries
+      FROM calendar_entries ORDER BY json_extract(item_json, '$.date'), source_id
+    `).all() as unknown as Array<Omit<CalendarEntry, "item" | "children" | "held" | "decided"> & Record<"item" | "children", string> & Record<"held" | "decided", number>>;
+    return rows.map((row) => ({
+      ...row,
+      item: JSON.parse(row.item) as SourceCalendarItem,
+      children: JSON.parse(row.children) as string[],
+      held: Boolean(row.held),
+      decided: Boolean(row.decided),
+    }));
+  }
+
+  /** Repeating this changes nothing; an entry whose title or time changed is decided again, and so are its repeats. */
+  saveCalendarEntries(entries: Array<Pick<CalendarEntry, "sourceId" | "item" | "children" | "held">>): void {
+    const old = new Map(this.calendarEntries().map((row) => [row.sourceId, row]));
+    const what = ({ title, date, time, endTime, endDate }: SourceCalendarItem) => JSON.stringify([title, date, time, endTime ?? null, endDate]);
+    const save = this.db.prepare(`
+      INSERT INTO calendar_entries (source_id, item_json, children_json, held) VALUES (?, ?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET item_json = excluded.item_json, children_json = excluded.children_json,
+        held = MAX(held, excluded.held)
+    `);
+    const changed: string[] = [];
+    this.transaction(() => {
+      for (const { sourceId, item, children, held } of entries) {
+        save.run(sourceId, JSON.stringify(item), JSON.stringify(children), held ? 1 : 0);
+        const before = old.get(sourceId);
+        if (before && what(before.item) !== what(item)) changed.push(sourceId);
+      }
+      this.undecide(changed);
+    });
+  }
+
+  /** These and their repeats are judged again. Until then they are shown. */
+  undecideCalendarEntries(sourceIds: string[]): void {
+    this.transaction(() => this.undecide(sourceIds));
+  }
+
+  private undecide(sourceIds: string[]): void {
+    const undecide = this.db.prepare(`
+      UPDATE calendar_entries SET held = MAX(held, same_as IS NOT NULL OR reason IS NOT NULL),
+        decided = 0, same_as = NULL, reason = NULL, tries = 0
+      WHERE source_id = ? OR same_as = ?
+    `);
+    for (const sourceId of sourceIds) undecide.run(sourceId, sourceId);
+  }
+
+  saveCalendarDecisions(decisions: Array<Pick<CalendarEntry, "sourceId" | "sameAs" | "reason">>): void {
+    const save = this.db.prepare("UPDATE calendar_entries SET decided = 1, same_as = ?, reason = ? WHERE source_id = ?");
+    this.transaction(() => { for (const { sourceId, sameAs, reason } of decisions) save.run(sameAs, reason, sourceId); });
+  }
+
+  countCalendarTidyTry(sourceIds: string[]): void {
+    const count = this.db.prepare("UPDATE calendar_entries SET tries = tries + 1 WHERE source_id = ?");
+    this.transaction(() => { for (const sourceId of sourceIds) count.run(sourceId); });
+  }
+
+  calendarTidyEnabled(): boolean {
+    return !this.db.prepare("SELECT 1 FROM settings WHERE name = 'calendar_tidy' AND value = 'off'").get();
+  }
+
+  setCalendarTidyEnabled(enabled: boolean): void {
+    this.db.prepare("INSERT INTO settings (name, value) VALUES ('calendar_tidy', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
+      .run(enabled ? "on" : "off");
+  }
+
+  private transaction(run: () => void): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      run();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
   }
 
