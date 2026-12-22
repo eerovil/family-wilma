@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
-import { analysisIdentity, MessageAnalyzer, normaliseTime } from "./analysis.js";
+import { ANALYSIS_INSTRUCTIONS, analysisIdentity, MessageAnalyzer, normaliseTime } from "./analysis.js";
 import { AnalysisStore } from "./store.js";
 
 test("message analysis requests and consumes schema-constrained JSON", async () => {
@@ -99,3 +99,12 @@ test("free-text times become HH:MM or an all-day item", () => {
   assert.equal(normaliseTime(null), null);
 });
 
+
+test("reading instructions leave out optional kinds but keep the message visible", () => {
+  const text = ANALYSIS_INSTRUCTIONS.join("\n");
+  assert.match(text, /Leave these out of calendarItems, and set hasOtherContent to true when you leave any out/);
+  for (const kind of ["open events", "surveys for parents", "sign-up", "several groups", "staff changes"]) {
+    assert.ok(text.includes(kind), kind);
+  }
+  assert.match(text, /When you cannot tell whether a school date concerns the child, list it/);
+});

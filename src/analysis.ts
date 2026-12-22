@@ -42,6 +42,13 @@ export const ANALYSIS_INSTRUCTIONS = [
   "Return JSON matching: {\"calendarItems\":[{\"title\":string,\"date\":\"YYYY-MM-DD\",\"time\":string|null,\"endDate\":\"YYYY-MM-DD\"|null,\"description\":string|null}],\"hasOtherContent\":boolean}.",
   "hasOtherContent is true whenever meaningful information would be lost if the parent saw only the calendar items. When uncertain, use true.",
   "Do not invent dates. Resolve relative dates using the message sent date where possible; otherwise omit that calendar item.",
+  "List what the child takes part in or must do: exams, trips, class events, changed school hours, days off, parents' evenings, and forms or gear to bring. When you cannot tell whether a school date concerns the child, list it.",
+  "Leave these out of calendarItems, and set hasOtherContent to true when you leave any out:",
+  "- open events and optional leisure the message only advertises: public concerts, youth centre hours, holiday camps, open sports sessions, new hobby groups. A concert or event the child's class goes to or performs in is listed.",
+  "- courses, lectures and surveys for parents, and their sign-up dates.",
+  "- sign-up, application and audition dates for something optional.",
+  "- hobby or music group timetables that cover several groups, when the message does not say which group is the child's.",
+  "- staff changes and absences, closures of a library or office, and tests or changes of public systems.",
 ];
 
 export interface AnalyzableMessage {
