@@ -363,3 +363,11 @@ bodies, child data, Google tokens, or prompts containing private Wilma content. 
 analysis is the explicit exception to body persistence: selected messages remain in its private
 queue until a successful import. Request failures log only a fixed error category and return a
 generic browser error page.
+
+## Development checks
+
+- Every page the service worker can save prints when it was generated, so a saved copy cannot pass for a fresh one.
+- Use invented names in tests and docs from the first draft.
+- When a spoken name filter matches nobody, say so and list the known names. Never answer that there is nothing to do.
+- A rule that hides a calendar entry checks which children it covers and that the replacing entry is itself shown. Repeats of a message entry the user unticked stay hidden too. An unticked exam hides nothing.
+- Before scheduling a live check of a timed job, read the app's actual start time. The timer restarts with the app.
